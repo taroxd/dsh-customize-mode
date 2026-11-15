@@ -28,9 +28,10 @@ export function installPolicy(agent, config, tools, prompt) {
   const dispose = () => { for (const release of disposers.splice(0).reverse()) release(); };
   try {
     if (!config.includeRuntimeContext) {
-      // Shadow working-directory:current as optional so suppressRuntimeContext() can remove it.
-      disposers.push(prompt.context({ name: 'working-directory:current', order: prompt.getContextOrder('WORKING_DIRECTORY'),
-        text: '', interpolate: false, required: false }));
+      // Shadow required runtime-context entries as optional so suppressRuntimeContext() can remove them.
+      for (const [name, order] of [['working-directory:current', 'WORKING_DIRECTORY'], ['subagent:identity', 'SUBAGENT_DELEGATION']]) {
+        disposers.push(prompt.context({ name, order: prompt.getContextOrder(order), text: '', interpolate: false, required: false }));
+      }
       disposers.push(prompt.suppressRuntimeContext());
     }
     if (config.overridePrompt) {

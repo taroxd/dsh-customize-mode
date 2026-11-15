@@ -96,6 +96,7 @@ test('policy shadows the base persona, restricts inherited tools, and disposes e
   assert.equal(r.sections.get('deployment:persona-prefix').complete, true);
   assert.equal(r.sections.get('deployment:persona-prefix').interpolate, true);
   assert.deepEqual(r.contexts.get('working-directory:current'), { name: 'working-directory:current', order: 100, text: '', interpolate: false, required: false });
+  assert.deepEqual(r.contexts.get('subagent:identity'), { name: 'subagent:identity', order: 120, text: '', interpolate: false, required: false });
   assert.equal(r.suppressors.size, 1);
   release(); release();
   assert.equal(r.sections.size, 0); assert.equal(r.contexts.size, 0); assert.equal(r.restrictions.size, 0); assert.equal(r.suppressors.size, 0);
@@ -249,9 +250,12 @@ test('resumed, forked, and started conversations never adopt the default preset'
   const f = await controllerFixture({}, presets);
   const started = [{ type: 'turn/start', data: { turn: 1 } }, { type: 'turn/end', data: { turn: 1 } }];
   const resumed = f.agent('resumed', { seed: started, source: 'resume' });
+  const forked = f.agent('forked', { isSeeded: true });
   const child = f.agent('child', { root: false });
-  await resumed.created; await child.created;
+  await resumed.created; await forked.created; await child.created;
   assert.equal(f.controller.snapshotOf(resumed).revision, 0);
+  assert.equal(f.controller.snapshotOf(forked).revision, 0);
+  assert.equal((await f.get(forked)).revision, 0);
   assert.equal(f.controller.snapshotOf(child).revision, 0);
   await f.dispose();
 });

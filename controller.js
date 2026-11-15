@@ -26,7 +26,7 @@ export function createController(ctx, { projection, presets }) {
   const report = (message, error) => ctx.logger.warn(`customize-mode: ${message}`, error);
   const stateOf = agent => projection.stateOf(agent.session);
   const snapshotOf = agent => stateOf(agent).snapshot;
-  const isRoot = agent => ctx.agents.roots().includes(agent);
+  const isRoot = agent => agent.session.header.origin !== 'subagent';
   const recordedPreset = agent => ctx.agentPresets.presetForSession(agent.session);
   const inMode = agent => isRoot(agent) && recordedPreset(agent) === PRESET_ID;
   const governs = agent => inMode(agent) || (!isRoot(agent) && snapshotOf(agent).revision > 0);
@@ -35,6 +35,7 @@ export function createController(ctx, { projection, presets }) {
     const boundary = ctx.agents.turnBoundaryOf(agent.session);
     return boundary.openTurnStartSeq === null && boundary.lastTurn === 0;
   };
+  const canAdoptDefault = agent => inMode(agent) && isBlank(agent) && !agent.session.header.isSeeded && snapshotOf(agent).revision === 0;
   const stop = (agent, error) => agent.cancel({ kind: 'hook', reason: error.message }, { keepInbox: true });
   const blockedError = entry => new SettingsError(entry.error?.code === 'BASE_MODE_UNAVAILABLE' ? 'BASE_MODE_UNAVAILABLE' : 'POLICY_UNAVAILABLE');
 
@@ -80,13 +81,13 @@ export function createController(ctx, { projection, presets }) {
 
   function adoptDefault(agent) {
     const config = presets.defaultConfig();
-    if (config) commit(agent, 0, config, () => { if (!inMode(agent) || !isBlank(agent)) throw new SettingsError('SESSION_CHANGED'); });
+    if (config) commit(agent, 0, config, () => { if (!canAdoptDefault(agent)) throw new SettingsError('SESSION_CHANGED'); });
   }
 
   /** Bring a reserved agent in line with its settings: adopt the default preset, rebind the base, install the policy. */
   async function settle(agent) {
     try {
-      if (inMode(agent) && isBlank(agent) && snapshotOf(agent).revision === 0) adoptDefault(agent);
+      if (canAdoptDefault(agent)) adoptDefault(agent);
       await reconcile(agent);
     } catch (error) {
       report('the base mode could not be loaded', error);
@@ -275,7 +276,7 @@ export function createController(ctx, { projection, presets }) {
     await quiesce(entry);
     assertAccess(agent, signal);
     const snapshot = snapshotOf(agent);
-    const adoptable = snapshot.revision === 0 && isBlank(agent) && presets.defaultConfig() !== undefined;
+    const adoptable = canAdoptDefault(agent) && presets.defaultConfig() !== undefined;
     if (agent.status === 'idle' && (entry.error || adoptable || composition(agent) !== snapshot.config.baseMode)) {
       await requestSettle(agent);
       await quiesce(entry);

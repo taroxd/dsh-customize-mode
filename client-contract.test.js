@@ -378,7 +378,7 @@ test('saving the current settings as a preset sends the draft, title, and note',
   const manager = await openPresets(app);
   assert.equal(manager.host.open, true);
   assert.deepEqual(app.actions(), ['get', 'list-presets']);
-  assert.ok(text(manager).includes('No presets yet.'));
+  assert.ok(text(manager).includes('No saved presets yet.'));
   change(app, find(app, node => node.type === 'input' && node.props.placeholder === app.t('presetNamePlaceholder')), '  Code review ');
   change(app, find(app, node => node.type === 'textarea' && node.props.placeholder === app.t('presetNotePlaceholder')), 'Checks diffs');
   submit(app, find(app, node => node.type === 'form'));
@@ -439,7 +439,7 @@ test('loading a preset into a started conversation keeps the current base mode',
   click(app, button(app, 'Load', await openPresets(app)));
   await settle(app);
   assert.equal(find(app, node => node.type === 'select').props.value, 'standard');
-  assert.match(text(app.renderer.tree), /Its base mode, Minimal mode, was not applied/);
+  assert.match(text(app.renderer.tree), /its base mode \(Minimal mode\) was not applied/);
   app.dispose();
 });
 

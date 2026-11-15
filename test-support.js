@@ -33,7 +33,7 @@ export function registry(base = 'standard') {
       sections.set(value.name, value); return () => sections.delete(value.name);
     },
     context(value) { if (contexts.has(value.name)) throw new Error('duplicate context'); contexts.set(value.name, value); return () => contexts.delete(value.name); },
-    getContextOrder: () => 100,
+    getContextOrder: name => ({ WORKING_DIRECTORY: 100, SUBAGENT_DELEGATION: 120 }[name] ?? 100),
     getSectionOrder: () => 0,
     suppressRuntimeContext() { const token = {}; suppressors.add(token); return () => suppressors.delete(token); },
   };
@@ -52,7 +52,7 @@ export const ROSTER = [
  * registry that records which composition each agent is bound to.
  */
 export function fixture({ roster = ROSTER } = {}) {
-  const listeners = new Map(), cells = new Map(), live = new Map(), roots = new Set();
+  const listeners = new Map(), cells = new Map(), live = new Map();
   let definition, initiator;
   const on = (map, name, fn, options = {}) => {
     if (!map.has(name)) map.set(name, []);
@@ -101,7 +101,7 @@ export function fixture({ roster = ROSTER } = {}) {
   };
 
   function agent(id, { seed = [], preset = PRESET_ID, composition, root = true, running = false, source = 'startup',
-    isSeeded = seed.length > 0, parentSession, origin, inheritedEventCount = 0, announce = true } = {}) {
+    isSeeded = seed.length > 0, parentSession, origin = root ? undefined : 'subagent', inheritedEventCount = 0, announce = true } = {}) {
     const handlers = new Map(), effects = new Set();
     const a = { id, status: running ? 'running' : 'idle', registry: undefined, composition,
       beforeAppend: undefined, afterAppend: undefined, abort: new AbortController(), maintenance: null,
@@ -168,8 +168,8 @@ export function fixture({ roster = ROSTER } = {}) {
       return next();
     };
     a.select = presetId => a.session.append('agent-preset/selected', { agentPreset: presetId });
-    a.dispose = () => { for (const dispose of [...effects]) dispose(); live.delete(id); roots.delete(a); emit('agent/disposed', { agent: a }); };
-    live.set(id, a); if (root) roots.add(a);
+    a.dispose = () => { for (const dispose of [...effects]) dispose(); live.delete(id); emit('agent/disposed', { agent: a }); };
+    live.set(id, a);
     a.created = announce && definition ? serial('agent/created', { agent: a, source }) : Promise.resolve();
     return a;
   }
@@ -185,14 +185,14 @@ export function fixture({ roster = ROSTER } = {}) {
   const ctx = {
     logger: { warn() {} },
     on: (name, fn) => on(listeners, name, fn),
-    agents: { get: id => live.get(id), list: () => [...live.values()], roots: () => [...roots], currentInitiator: () => initiator, turnBoundaryOf },
+    agents: { get: id => live.get(id), list: () => [...live.values()], currentInitiator: () => initiator, turnBoundaryOf },
     agentPresets,
     sessionProjections: sessions,
   };
   return {
     ctx, agent, stateOf, recompositions,
     setInitiator(value) { initiator = value; },
-    remove(a) { live.delete(a.id); roots.delete(a); },
+    remove(a) { live.delete(a.id); },
   };
 }
 

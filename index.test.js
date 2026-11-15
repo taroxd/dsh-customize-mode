@@ -23,7 +23,7 @@ function host({ settings = { describe: () => [{ ns: 'locale', value: { preferenc
       composedPreset: () => 'customize-mode',
       presetForSession: () => 'customize-mode',
     },
-    agents: { get: () => undefined, list: () => [], roots: () => [], currentInitiator: () => undefined },
+    agents: { get: () => undefined, list: () => [], currentInitiator: () => undefined },
     sessionProjections: {
       register: () => {
         const handle = { stateOf: () => undefined, dispose: async () => {} };
