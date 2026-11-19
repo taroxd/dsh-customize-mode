@@ -31,7 +31,7 @@ function medium() {
 }
 
 let clock = 1000;
-function memoryStore(initial = { defaultTitle: null, presets: [] }, { fail } = {}) {
+function memoryStore(initial = { defaultTitles: {}, presets: [] }, { fail } = {}) {
   let value = initial;
   const logs = [];
   const store = createPresetStore({ global: { get: () => value, async set(next) { if (fail?.()) throw new Error('private backend path'); value = next; } }, async close() {} },
@@ -42,56 +42,69 @@ function memoryStore(initial = { defaultTitle: null, presets: [] }, { fail } = {
 test('presets survive reopening and stay isolated by profile', async () => {
   const disk = medium();
   const one = await openPresets(disk.ctx('profile-one'));
-  assert.deepEqual(one.current(), { defaultTitle: null, presets: [] });
+  assert.deepEqual(one.current(), { defaultTitles: {}, presets: [] });
   await one.save(save('Review', { overridePrompt: true, prompt: 'Review it', allowedTools: [] }), allow);
-  await one.setDefault('Review', allow);
+  await one.setDefault('standard', 'Review', allow);
   await one.close();
   const restored = await openPresets(disk.ctx('profile-one'));
   const other = await openPresets(disk.ctx('profile-two'));
-  assert.equal(restored.current().defaultTitle, 'Review');
-  assert.equal(restored.defaultConfig().prompt, 'Review it');
-  assert.deepEqual(other.current(), { defaultTitle: null, presets: [] });
+  assert.deepEqual(restored.current().defaultTitles, { standard: 'Review' });
+  assert.equal(restored.defaultConfig('standard').prompt, 'Review it');
+  assert.deepEqual(other.current(), { defaultTitles: {}, presets: [] });
   assert.equal(disk.state.names[0], disk.state.names[1]);
   assert.notEqual(disk.state.names[0], disk.state.names[2]);
   assert.doesNotMatch(disk.state.names.join(' '), /profile-one|profile-two/);
   assert.throws(() => { restored.current().presets[0].config.prompt = 'mutated'; }, TypeError);
+  assert.throws(() => { restored.current().defaultTitles.standard = 'mutated'; }, TypeError);
   assert.throws(() => { restored.current().presets.push({}); }, TypeError);
   await restored.close(); await other.close();
 });
 
-test('saving an existing title needs explicit overwrite, which replaces its settings and note', async () => {
+test('saving an existing title in the same base mode needs explicit overwrite, while other base modes can reuse the title', async () => {
   const { store } = memoryStore();
   await store.save({ ...save('Review', { prompt: 'first' }), note: 'Old note' }, allow);
   await assert.rejects(store.save(save('Review', { prompt: 'second' }), allow), code('PRESET_EXISTS'));
+  await store.save({ ...save('Review', { baseMode: 'ptc', prompt: 'ptc prompt' }), note: 'PTC note' }, allow);
+  assert.equal(store.current().presets.length, 2);
   assert.equal(store.current().presets[0].config.prompt, 'first');
   const before = store.current().presets[0].updatedAt;
   await store.save({ ...save('Review', { prompt: 'second' }, true), note: 'New note' }, allow);
-  assert.equal(store.current().presets.length, 1);
+  assert.equal(store.current().presets.length, 2);
   assert.equal(store.current().presets[0].config.prompt, 'second');
   assert.equal(store.current().presets[0].note, 'New note');
+  assert.equal(store.current().presets[1].config.prompt, 'ptc prompt');
   assert.ok(store.current().presets[0].updatedAt > before);
 });
 
 test('overwriting the default preset keeps it the default with the new settings', async () => {
   const { store } = memoryStore();
   await store.save(save('Daily', { prompt: 'v1' }), allow);
-  await store.setDefault('Daily', allow);
+  await store.setDefault('standard', 'Daily', allow);
   await store.save(save('Daily', { prompt: 'v2' }, true), allow);
-  assert.equal(store.defaultConfig().prompt, 'v2');
+  assert.equal(store.defaultConfig('standard').prompt, 'v2');
 });
 
-test('deleting a preset clears the default only when it was the default', async () => {
+test('each base mode has its own default preset and deleting clears only that base mode default', async () => {
   const { store } = memoryStore();
-  await store.save(save('A'), allow); await store.save(save('B'), allow);
-  await store.setDefault('A', allow);
-  await store.remove('B', allow);
-  assert.equal(store.current().defaultTitle, 'A');
-  await store.remove('A', allow);
-  assert.equal(store.current().defaultTitle, null);
-  assert.equal(store.defaultConfig(), undefined);
-  await assert.rejects(store.remove('A', allow), code('PRESET_NOT_FOUND'));
-  await assert.rejects(store.setDefault('missing', allow), code('PRESET_NOT_FOUND'));
-  await store.setDefault(null, allow);
+  await store.save(save('A', { baseMode: 'standard', prompt: 'std A' }), allow);
+  await store.save(save('B', { baseMode: 'standard', prompt: 'std B' }), allow);
+  await store.save(save('A', { baseMode: 'ptc', prompt: 'ptc A' }), allow);
+  await store.setDefault('standard', 'A', allow);
+  await store.setDefault('ptc', 'A', allow);
+  assert.equal(store.defaultConfig('standard').prompt, 'std A');
+  assert.equal(store.defaultConfig('ptc').prompt, 'ptc A');
+  assert.equal(store.defaultConfig('minimal'), undefined);
+  await store.remove('standard', 'B', allow);
+  assert.deepEqual(store.current().defaultTitles, { standard: 'A', ptc: 'A' });
+  await store.remove('standard', 'A', allow);
+  assert.deepEqual(store.current().defaultTitles, { ptc: 'A' });
+  assert.equal(store.defaultConfig('standard'), undefined);
+  assert.equal(store.defaultConfig('ptc').prompt, 'ptc A');
+  await assert.rejects(store.remove('standard', 'A', allow), code('PRESET_NOT_FOUND'));
+  await assert.rejects(store.setDefault('standard', 'A', allow), code('PRESET_NOT_FOUND'));
+  await assert.rejects(store.setDefault('standard', 'missing', allow), code('PRESET_NOT_FOUND'));
+  await store.setDefault('ptc', null, allow);
+  assert.deepEqual(store.current().defaultTitles, {});
 });
 
 test('writes are queued and each one sees the result of the previous write', async () => {
@@ -135,7 +148,7 @@ test('queued writes check authorization again when their turn comes', async () =
 
 test('the number of presets and the size of the collection are bounded', async () => {
   const presets = Array.from({ length: MAX_PRESETS }, (_, i) => ({ title: `P${i}`, note: '', config: config(), updatedAt: 1 }));
-  const { store } = memoryStore({ defaultTitle: null, presets });
+  const { store } = memoryStore({ defaultTitles: {}, presets });
   await assert.rejects(store.save(save('One more'), allow), code('PRESETS_FULL'));
   await store.save(save('P1', { prompt: 'replacing is still allowed' }, true), allow);
   const big = memoryStore();
@@ -158,7 +171,9 @@ test('closing drains accepted writes, rejects new ones, and closes the domain on
 test('a stored collection that breaks its invariants is rejected when the store opens', () => {
   for (const broken of [
     { defaultTitle: 'missing', presets: [] },
-    { defaultTitle: null, presets: [{ title: 'A', note: '', config: config(), updatedAt: 1 }, { title: 'A', note: '', config: config(), updatedAt: 2 }] },
+    { defaultTitles: { standard: 'missing' }, presets: [] },
+    { defaultTitles: { ptc: 'A' }, presets: [{ title: 'A', note: '', config: config({ baseMode: 'standard' }), updatedAt: 1 }] },
+    { defaultTitles: {}, presets: [{ title: 'A', note: '', config: config(), updatedAt: 1 }, { title: 'A', note: '', config: config(), updatedAt: 2 }] },
   ]) {
     assert.throws(() => memoryStore(broken));
   }

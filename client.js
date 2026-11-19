@@ -9,6 +9,10 @@ window.__ModuleLoader__.load({
     const MAX_TITLE_LENGTH = 80;
     const MAX_NOTE_LENGTH = 1000;
     const EMPTY_PROJECTION = { revision: 0 };
+    const DEFAULT_CONFIG = {
+      baseMode: 'standard', overridePrompt: false, prompt: '',
+      allowedTools: null, includeRuntimeContext: true, includeTimeContext: true,
+    };
     // DSH names its shipped modes in its own dictionary; their roster rows carry no name.
     const BUILT_IN_NAMES = {
       en: { standard: 'Standard mode', ptc: 'PTC mode', minimal: 'Minimal mode', cordis: 'Creator mode' },
@@ -53,16 +57,18 @@ window.__ModuleLoader__.load({
         presetListTitle: 'Saved presets', presetEmpty: 'No saved presets yet.',
         presetLoad: 'Load', presetDelete: 'Delete', presetMakeDefault: 'Set as default', presetUnsetDefault: 'Remove default',
         presetDefaultBadge: 'Default', presetBase: 'Base mode: {name}', presetUpdated: 'Updated {time}',
-        presetDefaultHelp: 'New Custom mode conversations automatically start with the default preset, or with Standard mode settings if none is set.',
+        presetDefaultHelp: 'When set as default, Custom mode loads this preset for this base mode by default.',
         presetLoadHint: 'Click “Load” to fill in the settings window, then click “Apply” to use them.',
         presetLoaded: 'Loaded “{title}”. Click “Apply” to use it in this conversation.',
-        presetBaseKept: 'Loaded “{title}”. Because this conversation has already started, its base mode ({name}) was not applied. Click “Apply” to use the other settings.',
         confirmReplaceTitle: 'Replace “{title}”?',
         confirmReplaceMessage: 'A preset with this name already exists. Replacing it will overwrite its saved settings and note.',
         confirmDeleteTitle: 'Delete “{title}”?',
         confirmDeleteMessage: 'This preset will be permanently deleted. Conversations already using it won’t be affected.',
-        confirmDeleteDefault: 'This is the default preset. After deleting it, new conversations will start with Standard mode settings.',
+        confirmDeleteDefault: 'This is the default preset for this base mode. After deleting it, this base mode will start with its default settings.',
         delete: 'Delete',
+        confirmSwitchTitle: 'Switch to Custom mode?',
+        confirmSwitchMessage: 'This conversation will switch to Custom mode, keep {name} as its base mode, and open Custom mode settings.',
+        confirmSwitch: 'Switch',
         error_NETWORK: 'Could not reach DSH. Check the connection and try again.',
         error_PROTOCOL: 'DSH sent an unexpected response. Refresh the page and try again.',
         error_FORBIDDEN: 'You don’t have permission to change these settings.', error_UNAUTHORIZED: 'Your sign-in has expired. Reconnect and try again.',
@@ -128,16 +134,18 @@ window.__ModuleLoader__.load({
         presetListTitle: '已保存的预设', presetEmpty: '还没有保存任何预设。',
         presetLoad: '载入', presetDelete: '删除', presetMakeDefault: '设为默认', presetUnsetDefault: '取消默认',
         presetDefaultBadge: '默认', presetBase: '基础模式：{name}', presetUpdated: '更新于 {time}',
-        presetDefaultHelp: '设为默认后，新建的自定义模式对话会自动应用该预设；未设置时默认使用标准模式的设置。',
+        presetDefaultHelp: '设为默认后，在此基础模式下首次打开自定义设置或新建对话时会自动载入该预设。',
         presetLoadHint: '点击「载入」可将预设填入当前设置，返回后点击「应用」即可生效。',
         presetLoaded: '已载入预设「{title}」，点击「应用」后在当前对话中生效。',
-        presetBaseKept: '已载入预设「{title}」。由于对话已经开始，基础模式保持不变（未切换为「{name}」），点击「应用」后其余设置即可生效。',
         confirmReplaceTitle: '覆盖预设「{title}」？',
         confirmReplaceMessage: '已存在同名预设，继续保存将用当前设置和备注覆盖它。',
         confirmDeleteTitle: '删除预设「{title}」？',
         confirmDeleteMessage: '删除后无法恢复，已应用该预设的对话不受影响。',
-        confirmDeleteDefault: '该预设当前为默认预设。删除后，新建对话将恢复使用标准模式的默认设置。',
+        confirmDeleteDefault: '该预设当前为此基础模式的默认预设。删除后，此基础模式将恢复使用默认设置。',
         delete: '删除',
+        confirmSwitchTitle: '切换到自定义模式？',
+        confirmSwitchMessage: '当前对话将切换为自定义模式，沿用「{name}」作为基础模式，并打开自定义模式设置。',
+        confirmSwitch: '切换',
         error_NETWORK: '无法连接到 DSH，请检查连接后重试。',
         error_PROTOCOL: 'DSH 返回了无法识别的响应，请刷新页面后重试。',
         error_FORBIDDEN: '你没有修改这些设置的权限。', error_UNAUTHORIZED: '登录状态已失效，请重新连接后重试。',
@@ -270,7 +278,10 @@ window.__ModuleLoader__.load({
       }
       return {
         ...snapshot,
-        bases: data.bases.map(({ id, name, description, available }) => ({ id, name, description, available })),
+        bases: data.bases.map(({ id, name, description, available, defaultConfig }) => ({
+          id, name, description, available,
+          ...(defaultConfig === undefined ? {} : { defaultConfig: readConfig(defaultConfig) }),
+        })),
         catalog: data.catalog === null ? null : readCatalog(data.catalog),
       };
     }
@@ -288,6 +299,7 @@ window.__ModuleLoader__.load({
 
     const readers = {
       'get': readSettings,
+      'enable': readSettings,
       'set': readSnapshot,
       'describe-base': data => {
         if (data?.protocol !== PROTOCOL || !isString(data.baseMode)) throw SettingsError('PROTOCOL');
@@ -355,9 +367,10 @@ window.__ModuleLoader__.load({
 
     // ---- Settings state ------------------------------------------------------
 
-    function useSettings(ctx, sessionId, source) {
-      const projection = React.useSyncExternalStore(source.subscribe, source.getSnapshot, source.getSnapshot) ?? EMPTY_PROJECTION;
+    function useSettings(ctx, sessionId, source, inCustomMode, rememberedPresets) {
       const [open, setOpen] = React.useState(false);
+      const subscribeSource = React.useMemo(() => inCustomMode || open ? source.subscribe : () => () => {}, [source, inCustomMode, open]);
+      const projection = React.useSyncExternalStore(subscribeSource, source.getSnapshot, source.getSnapshot) ?? EMPTY_PROJECTION;
       const [settings, setSettings] = React.useState(null);
       const [draft, setDraft] = React.useState(null);
       const [catalogs, setCatalogs] = React.useState({});
@@ -384,27 +397,55 @@ window.__ModuleLoader__.load({
         ).finally(() => { if (describing.current.get(baseMode) === controller) describing.current.delete(baseMode); });
       }
 
-      function load() {
+      function defaultConfig(baseMode) {
+        const cfg = settings?.bases.find(base => base.id === baseMode)?.defaultConfig;
+        return cfg ? {...cfg, allowedTools: cfg.allowedTools && [...cfg.allowedTools]} : {...DEFAULT_CONFIG, baseMode};
+      }
+
+      function syncDefault(baseMode, config) {
+        setSettings(previous => previous && ({
+          ...previous,
+          bases: previous.bases.map(base => {
+            if (base.id !== baseMode) return base;
+            const {defaultConfig: _, ...rest} = base;
+            return config ? {...rest, defaultConfig: readConfig(config)} : rest;
+          }),
+        }));
+      }
+
+      function rememberPreset(title, note) {
+        if (draft) rememberedPresets.set(sessionId, {baseMode: draft.baseMode, title, note});
+      }
+
+      function load(enable = false) {
         setOperation('loading');
         setFailure(null);
         setNotice(null);
-        void requests.run(signal => requestSettings(ctx, sessionId, {action:'get'}, signal), {
+        const action = enable ? 'enable' : 'get';
+        void requests.run(signal => requestSettings(ctx, sessionId, {action}, signal), {
           onSuccess: next => {
             if (!isOpen.current) return;
+            if (rememberedPresets.get(sessionId)?.baseMode !== next.config.baseMode) {
+              rememberedPresets.delete(sessionId);
+            }
             setSettings(next);
             setDraft(next.config);
             setCatalogs({[next.config.baseMode]: next.catalog ?? {error:'BASE_MODE_UNAVAILABLE'}});
+            if (enable) Promise.resolve().then(() => ctx.sessions.refreshProjections(sessionId)).catch(() => {});
           },
-          onError: code => { if (isOpen.current) setFailure(code); },
+          onError: code => {
+            if (isOpen.current) setFailure(code);
+            if (enable) Promise.resolve().then(() => ctx.sessions.refreshProjections(sessionId)).catch(() => {});
+          },
           onSettled: () => setOperation(null),
         });
       }
-      function show() {
+      function show({enable = false} = {}) {
         isOpen.current = true;
         setOpen(true);
         setSettings(null);
         setDraft(null);
-        load();
+        load(enable);
       }
       function close() {
         if (!isOpen.current) return;
@@ -422,19 +463,27 @@ window.__ModuleLoader__.load({
       }
       function change(key, value) {
         if (requests.busy) return;
+        if (key === 'baseMode') {
+          if (draft?.baseMode !== value) rememberedPresets.delete(sessionId);
+          setDraft(previous => previous && defaultConfig(value));
+          setFailure(null);
+          setNotice(null);
+          describe(value);
+          return;
+        }
         setDraft(previous => previous && ({...previous, [key]: value}));
         setFailure(null);
         setNotice(null);
-        if (key === 'baseMode') describe(value);
       }
-      /** Replace the whole draft from a preset; a started conversation keeps its base mode. */
+      /** Replace the whole draft from a preset of the current base mode. */
       function loadPreset(preset) {
         if (!settings || requests.busy) return;
-        const config = settings.baseLocked ? {...preset.config, baseMode: settings.config.baseMode} : preset.config;
+        const config = settings.baseLocked ? {...preset.config, baseMode: settings.config.baseMode} :
+          {...preset.config, allowedTools: preset.config.allowedTools && [...preset.config.allowedTools]};
         setDraft(config);
+        rememberedPresets.set(sessionId, {baseMode: config.baseMode, title: preset.title, note: preset.note});
         setFailure(null);
-        setNotice(settings.baseLocked && preset.config.baseMode !== settings.config.baseMode ?
-          {key:'presetBaseKept', params:{title:preset.title, baseMode:preset.config.baseMode}} : {key:'presetLoaded', params:{title:preset.title}});
+        setNotice({key:'presetLoaded', params:{title:preset.title}});
         describe(config.baseMode);
       }
       const stale = !!settings && projection.revision > settings.revision;
@@ -453,8 +502,10 @@ window.__ModuleLoader__.load({
         });
       }
       const catalog = draft ? catalogs[draft.baseMode] : undefined;
-      return {open, settings, draft, catalog, operation, failure, notice, stale, show, close, change, save, loadPreset,
-        reload: () => { if (isOpen.current && !requests.busy) load(); }};
+      const remembered = draft && rememberedPresets.get(sessionId)?.baseMode === draft.baseMode ? rememberedPresets.get(sessionId) : null;
+      return {open, settings, draft, catalog, operation, failure, notice, stale, remembered, show, close, change, save,
+        loadPreset, rememberPreset, syncDefault,
+        reload: () => { if (isOpen.current && !requests.busy) load(!inCustomMode); }};
     }
 
     // ---- Components ----------------------------------------------------------
@@ -605,11 +656,12 @@ window.__ModuleLoader__.load({
           h('p', {className:'dshcm-help', style:{padding:'0 12px'}}, t('noMatch'))));
     }
 
-    /** Save, list, load, delete, and choose the default preset. */
+    /** Save, list, load, delete, and choose the default preset for the current base mode. */
     function PresetManager({ctx, sessionId, model, t, locale, id, trigger, onDismiss}) {
+      const baseMode = model.draft.baseMode;
       const [store, setStore] = React.useState(null);
-      const [title, setTitle] = React.useState('');
-      const [note, setNote] = React.useState('');
+      const [title, setTitle] = React.useState(() => model.remembered?.title ?? '');
+      const [note, setNote] = React.useState(() => model.remembered?.note ?? '');
       const [busy, setBusy] = React.useState(null);
       const [failure, setFailure] = React.useState(null);
       const [status, setStatus] = React.useState(null);
@@ -624,19 +676,28 @@ window.__ModuleLoader__.load({
         setFailure(null);
         setStatus(null);
         return requests.run(signal => requestSettings(ctx, sessionId, request, signal), {
-          onSuccess: value => { setStore(value); onSuccess?.(value); },
+          onSuccess: value => {
+            const presets = value.presets.filter(preset => preset.config.baseMode === baseMode);
+            const defaultTitle = presets.some(preset => preset.title === value.defaultTitle) ? value.defaultTitle : null;
+            const nextStore = {defaultTitle, presets};
+            setStore(nextStore);
+            model.syncDefault(baseMode, defaultTitle === null ? undefined : presets.find(preset => preset.title === defaultTitle)?.config);
+            onSuccess?.(nextStore);
+          },
           onError: setFailure,
           onSettled: () => setBusy(null),
         });
       }
-      React.useEffect(() => { void send('loading', {action:'list-presets'}); }, []);
+      React.useEffect(() => { void send('loading', {action:'list-presets', baseMode}); }, []);
 
       const trimmed = title.normalize('NFC').trim();
+      const trimmedNote = note.normalize('NFC').trim();
       const existing = store?.presets.find(preset => preset.title === trimmed);
       function save(overwrite) {
         if (!trimmed || busy) return;
         setConfirm(null);
         void send('saving', {action:'save-preset', title:trimmed, note, config:model.draft, overwrite}, () => {
+          model.rememberPreset(trimmed, trimmedNote);
           setStatus(t('presetSaved', {title:trimmed}));
         });
       }
@@ -647,7 +708,7 @@ window.__ModuleLoader__.load({
       }
       function remove(preset) {
         setConfirm(null);
-        void send('deleting', {action:'delete-preset', title:preset.title});
+        void send('deleting', {action:'delete-preset', baseMode, title:preset.title});
       }
       function load(preset) {
         if (busy) return;
@@ -688,7 +749,7 @@ window.__ModuleLoader__.load({
                     t('presetUpdated', {time:formatTime(locale, preset.updatedAt)}))),
                 h('div', {className:'dshcm-preset-actions'},
                   h(Button, {primary:true, disabled:!!busy, onClick:() => load(preset), 'aria-label':t('presetLoad') + ' ' + preset.title}, t('presetLoad')),
-                  h(Button, {disabled:!!busy, onClick:() => void send('defaulting', {action:'set-default-preset', title:isDefault ? null : preset.title})},
+                  h(Button, {disabled:!!busy, onClick:() => void send('defaulting', {action:'set-default-preset', baseMode, title:isDefault ? null : preset.title})},
                     t(isDefault ? 'presetUnsetDefault' : 'presetMakeDefault')),
                   h('button', {type:'button', className:'dshcm-button', 'data-danger':true, disabled:!!busy,
                     ref:element => { if (element) deleteButtons.current.set(preset.title, element); else deleteButtons.current.delete(preset.title); },
@@ -713,8 +774,11 @@ window.__ModuleLoader__.load({
     function createSettingsControl(ctx) {
       const subscribeLocale = listener => ctx.locale.subscribe(listener);
       const readLocale = () => ctx.locale.getSnapshot().active;
-      return function SettingsControl({sessionId, t, source, useSession}) {
-        const model = useSettings(ctx, sessionId, source);
+      const rememberedPresets = new Map();
+      return function SettingsControl({sessionId, t, source, useSession, useSessions}) {
+        const preset = useSessions(state => state.byId[sessionId]?.projectionValues?.agentPreset);
+        const inCustomMode = preset === PRESET_ID;
+        const model = useSettings(ctx, sessionId, source, inCustomMode, rememberedPresets);
         const running = useSession(session => session?.running === true);
         const locale = React.useSyncExternalStore(subscribeLocale, readLocale);
         const id = React.useId();
@@ -722,7 +786,17 @@ window.__ModuleLoader__.load({
         const trigger = React.useRef(null);
         const presetsButton = React.useRef(null);
         const wasOpen = React.useRef(false);
+        const previousPreset = React.useRef(preset);
         const [managing, setManaging] = React.useState(false);
+        const [confirmingSwitch, setConfirmingSwitch] = React.useState(false);
+        React.useEffect(() => {
+          setConfirmingSwitch(false);
+          if (previousPreset.current !== preset) {
+            rememberedPresets.delete(sessionId);
+            if (!inCustomMode) model.close();
+          }
+          previousPreset.current = preset;
+        }, [preset, inCustomMode]);
         React.useEffect(() => {
           const element = dialog.current;
           if (model.open) {
@@ -739,13 +813,21 @@ window.__ModuleLoader__.load({
           return () => { if (element?.open) element.close(); };
         }, []);
         const ready = !!model.draft;
+        const openRef = useLatest(model.open);
         const lang = String(locale).toLowerCase().startsWith('zh') ? 'zh' : 'en';
-        const notice = model.notice && t(model.notice.key, model.notice.params.baseMode === undefined ? model.notice.params :
-          {...model.notice.params, name:baseName(lang, model.settings.bases, model.notice.params.baseMode)});
+        const notice = model.notice && t(model.notice.key, model.notice.params);
         return h(React.Fragment, null,
           h('style', null, css),
           h('button', {ref:trigger, type:'button', className:'dshcm-trigger', 'aria-haspopup':'dialog',
-            'aria-expanded':model.open, 'aria-controls':id, onClick:model.show}, h(Icon), t('settings')),
+            'aria-expanded':model.open || confirmingSwitch, 'aria-controls':id,
+            onClick:() => { if (inCustomMode) model.show(); else setConfirmingSwitch(true); }}, h(Icon), t('settings')),
+          confirmingSwitch && !inCustomMode && h(ConfirmDialog, {t, id:id + '-switch',
+            trigger:{get current() { return openRef.current ? null : trigger.current; }},
+            title:t('confirmSwitchTitle'),
+            messages:[t('confirmSwitchMessage', {name:baseName(lang, [], preset || 'standard')})],
+            confirmLabel:t('confirmSwitch'),
+            onCancel:() => setConfirmingSwitch(false),
+            onConfirm:() => { setConfirmingSwitch(false); model.show({enable:true}); }}),
           h('dialog', {ref:dialog, id, className:'dshcm-dialog', 'aria-labelledby':id + '-title',
             onCancel:event => {event.preventDefault(); model.close();}, onClose:model.close, onKeyDown:event => event.stopPropagation()},
             model.open && h('div', {className:'dshcm-layout'},
@@ -785,9 +867,9 @@ window.__ModuleLoader__.load({
           ctx.effect(() => ctx.locale.register(NAMESPACE, locale, dictionary));
         }
         const SettingsControl = createSettingsControl(ctx);
-        function CustomizeModeOnly(props) {
-          const preset = props.useSessions(state => state.byId[props.sessionId]?.projectionValues?.agentPreset);
-          return preset === PRESET_ID ? h(SettingsControl, {...props, key:props.sessionId}) : null;
+        function MainConversationOnly(props) {
+          const isSubagent = props.useSessions(state => state.byId[props.sessionId]?.origin === 'subagent');
+          return isSubagent ? null : h(SettingsControl, {...props, key:props.sessionId});
         }
         ctx.slots.inject('conversation.input.left', () => ctx.slots.register({
           name:'conversation.input.left', id:'customize-mode-settings', order:-100, locale:NAMESPACE,
@@ -799,7 +881,7 @@ window.__ModuleLoader__.load({
               getSnapshot:() => face?.getSnapshot()
             }};
           }
-        }, CustomizeModeOnly));
+        }, MainConversationOnly));
         ctx.slots.inject('conversation.chat.commandview', () => ctx.slots.register({
           name:'conversation.chat.commandview', key:PRESET_ID
         }, HiddenSettingsRecord));

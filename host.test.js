@@ -23,6 +23,7 @@ async function controllerFixture(options = {}, presets = memoryPresets()) {
   await settle();
   return { ...f, first, controller, presets,
     get: (agent = first) => controller.read(agent, signal()),
+    enable: (agent = first) => controller.enable(agent, signal()),
     set: (revision, cfg, agent = first) => controller.set(agent, { expectedRevision: revision, config: config(cfg) }, signal()),
     dispose: () => controller.dispose(),
   };
@@ -47,12 +48,14 @@ test('requests normalize preset titles and reject malformed actions', () => {
   const request = body => validateSettingsPayload({ sessionId: 'root', request: body }).request;
   assert.deepEqual(request({ action: 'save-preset', title: '  Re\u0301view ', note: ' note ', config: config(), overwrite: false }),
     { action: 'save-preset', title: 'R\u00e9view', note: 'note', config: config(), overwrite: false });
-  assert.deepEqual(request({ action: 'set-default-preset', title: null }), { action: 'set-default-preset', title: null });
-  for (const bad of [{}, { action: 'get', extra: true }, { action: 'set', expectedRevision: Number.MAX_SAFE_INTEGER, config: config() },
+  assert.deepEqual(request({ action: 'set-default-preset', baseMode: 'standard', title: null }),
+    { action: 'set-default-preset', baseMode: 'standard', title: null });
+  for (const bad of [{}, { action: 'get', extra: true }, { action: 'enable', extra: true }, { action: 'set', expectedRevision: Number.MAX_SAFE_INTEGER, config: config() },
     { action: 'save-preset', title: '   ', note: '', config: config(), overwrite: false },
     { action: 'save-preset', title: 'x'.repeat(81), note: '', config: config(), overwrite: false },
     { action: 'save-preset', title: 'line\nbreak', note: '', config: config(), overwrite: false },
-    { action: 'delete-preset' }, { action: 'describe-base', baseMode: PRESET_ID }, { action: 'set-defaults', expectedRevision: 0, config: config() }]) {
+    { action: 'list-presets' }, { action: 'delete-preset', title: 'x' }, { action: 'set-default-preset', title: null },
+    { action: 'describe-base', baseMode: PRESET_ID }, { action: 'set-defaults', expectedRevision: 0, config: config() }]) {
     assert.throws(() => request(bad), code('INVALID_REQUEST'), JSON.stringify(bad));
   }
 });
@@ -209,17 +212,17 @@ test('a base mode that fails to load blocks turns and shows a repairable warning
   await f.dispose();
 });
 
-test('new Custom mode conversations adopt the default preset once, before their first turn', async () => {
-  const presets = memoryPresets({ defaultTitle: 'Review', presets: [{ title: 'Review', note: '', updatedAt: 1,
-    config: config({ baseMode: 'minimal', overridePrompt: true, prompt: 'Review carefully', allowedTools: ['bash'] }) }] });
+test('new Custom mode conversations adopt the default preset of their base mode once, before their first turn', async () => {
+  const presets = memoryPresets({ defaultTitles: { standard: 'Review' }, presets: [{ title: 'Review', note: '', updatedAt: 1,
+    config: config({ baseMode: 'standard', overridePrompt: true, prompt: 'Review carefully', allowedTools: ['read'] }) }] });
   const f = await controllerFixture({}, presets);
   const fresh = f.agent('fresh');
   await fresh.created;
   assert.equal(f.controller.snapshotOf(fresh).config.prompt, 'Review carefully');
-  assert.equal(fresh.composition, 'minimal');
-  assert.deepEqual(names(fresh), ['bash']);
+  assert.equal(fresh.composition, 'standard');
+  assert.deepEqual(names(fresh), ['read']);
   assert.equal(f.controller.snapshotOf(f.first).revision, 0, 'a conversation that existed before startup is unchanged until it is read');
-  presets.set({ defaultTitle: null, presets: [] });
+  presets.set({ defaultTitles: {}, presets: [] });
   const later = f.agent('later');
   await later.created;
   assert.equal(f.controller.snapshotOf(later).revision, 0);
@@ -227,15 +230,17 @@ test('new Custom mode conversations adopt the default preset once, before their 
   await f.dispose();
 });
 
-test('switching a blank conversation into Custom mode adopts the default and rebinds the base', async () => {
-  const presets = memoryPresets({ defaultTitle: 'PTC', presets: [{ title: 'PTC', note: '', updatedAt: 1, config: config({ baseMode: 'ptc' }) }] });
+test('switching a blank conversation into Custom mode adopts the default preset and rebinds the base', async () => {
+  const presets = memoryPresets({ defaultTitles: { standard: 'Std' }, presets: [{ title: 'Std', note: '', updatedAt: 1,
+    config: config({ baseMode: 'standard', overridePrompt: true, prompt: 'Std default', allowedTools: ['read'] }) }] });
   const f = await controllerFixture({ preset: 'standard' }, presets), a = f.first;
   assert.equal(f.controller.snapshotOf(a).revision, 0);
   a.composition = PRESET_ID;
   a.select(PRESET_ID);
   await settle();
-  assert.equal(f.controller.snapshotOf(a).config.baseMode, 'ptc');
-  assert.equal(a.composition, 'ptc');
+  assert.equal(f.controller.snapshotOf(a).config.baseMode, 'standard');
+  assert.equal(f.controller.snapshotOf(a).config.prompt, 'Std default');
+  assert.equal(a.composition, 'standard');
   a.select('minimal');
   a.composition = 'minimal';
   await settle();
@@ -245,8 +250,71 @@ test('switching a blank conversation into Custom mode adopts the default and reb
   await f.dispose();
 });
 
+test('enabling Custom mode from another mode adopts only that base mode’s default preset', async () => {
+  const presets = memoryPresets({
+    defaultTitles: { minimal: 'Minimal', ptc: 'PTC' },
+    presets: [
+      { title: 'Minimal', note: '', updatedAt: 1, config: config({ baseMode: 'minimal', overridePrompt: true, prompt: 'Minimal default' }) },
+      { title: 'PTC', note: '', updatedAt: 1, config: config({ baseMode: 'ptc', overridePrompt: true, prompt: 'PTC default', allowedTools: ['read'] }) },
+    ],
+  });
+  const f = await controllerFixture({ preset: 'ptc', composition: 'ptc' }, presets), a = f.first;
+  const value = await f.enable(a);
+  assert.equal(f.ctx.agentPresets.presetForSession(a.session), PRESET_ID);
+  assert.equal(a.composition, 'ptc');
+  assert.equal(value.revision, 1);
+  assert.equal(value.baseLocked, false);
+  assert.deepEqual(value.config, config({ baseMode: 'ptc', overridePrompt: true, prompt: 'PTC default', allowedTools: ['read'] }));
+  assert.deepEqual(names(a), ['read']);
+  assert.deepEqual(f.recompositions, [], 'the conversation already runs on the inherited composition');
+  assert.deepEqual(await f.enable(a), value, 'enabling an already-custom conversation is idempotent');
+  const standard = f.agent('std', { preset: 'standard', composition: 'standard' });
+  await standard.created;
+  const stdValue = await f.enable(standard);
+  assert.deepEqual(stdValue.config, config({ baseMode: 'standard' }), 'a base mode without its own default uses clean default settings');
+  await f.dispose();
+});
+
+test('enabling Custom mode in a started or running conversation locks the inherited base mode and keeps the active turn isolated', async () => {
+  const presets = memoryPresets({
+    defaultTitles: { minimal: 'Min' },
+    presets: [{ title: 'Min', note: '', updatedAt: 1, config: config({ baseMode: 'minimal', overridePrompt: true, prompt: 'Minimal default', allowedTools: [] }) }],
+  });
+  const f = await controllerFixture({ preset: 'minimal', composition: 'minimal' }, presets), a = f.first;
+  a.startTurn();
+  const switched = await f.enable(a);
+  assert.equal(f.ctx.agentPresets.presetForSession(a.session), PRESET_ID);
+  assert.equal(switched.config.baseMode, 'minimal');
+  assert.equal(switched.config.prompt, 'Minimal default');
+  assert.equal(switched.baseLocked, true);
+  assert.equal(persona(a), undefined, 'the turn that started before switching keeps its original policy');
+  assert.deepEqual(names(a), ['bash']);
+  await a.step();
+  a.endTurn();
+  a.startTurn();
+  assert.equal(persona(a).text, 'Minimal default');
+  assert.deepEqual(names(a), []);
+  a.endTurn();
+  await assert.rejects(f.set(1, { baseMode: 'standard' }), code('BASE_LOCKED'));
+  await f.dispose();
+});
+
+test('enabling Custom mode rejects unavailable bases, subagents, and agent callers', async () => {
+  const f = await controllerFixture();
+  const broken = f.agent('broken', { preset: 'cordis', composition: 'cordis' });
+  const child = f.agent('child', { root: false, preset: 'standard' });
+  await broken.created; await child.created;
+  await assert.rejects(f.enable(broken), code('BASE_MODE_UNAVAILABLE'));
+  assert.equal(broken.session.events.length, 0);
+  await assert.rejects(f.enable(child), code('ROOT_SESSION_REQUIRED'));
+  f.setInitiator(f.first);
+  await assert.rejects(f.enable(f.first), code('HUMAN_ONLY'));
+  f.setInitiator(undefined);
+  await f.dispose();
+});
+
 test('resumed, forked, and started conversations never adopt the default preset', async () => {
-  const presets = memoryPresets({ defaultTitle: 'X', presets: [{ title: 'X', note: '', updatedAt: 1, config: config({ prompt: 'default' }) }] });
+  const presets = memoryPresets({ defaultTitles: { standard: 'X' }, presets: [{ title: 'X', note: '', updatedAt: 1, config: config({ prompt: 'default' }) }] });
   const f = await controllerFixture({}, presets);
   const started = [{ type: 'turn/start', data: { turn: 1 } }, { type: 'turn/end', data: { turn: 1 } }];
   const resumed = f.agent('resumed', { seed: started, source: 'resume' });

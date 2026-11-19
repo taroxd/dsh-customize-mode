@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { SettingsError, diagnostic, assertNotAborted } from './errors.js';
-import { PRESET_ID, PROTOCOL, permits } from './state.js';
+import { DEFAULT_BASE_MODE, DEFAULT_CONFIG, PRESET_ID, PROTOCOL, permits } from './state.js';
 import { installPolicy, filterTimeContext } from './policy.js';
 import { assertBaseAvailable } from './bases.js';
 
@@ -31,6 +31,7 @@ export function createController(ctx, { projection, presets }) {
   const inMode = agent => isRoot(agent) && recordedPreset(agent) === PRESET_ID;
   const governs = agent => inMode(agent) || (!isRoot(agent) && snapshotOf(agent).revision > 0);
   const composition = agent => ctx.agentPresets.composedPreset(agent.ctx);
+  const inheritedBase = agent => recordedPreset(agent) ?? composition(agent) ?? DEFAULT_BASE_MODE;
   const isBlank = agent => {
     const boundary = ctx.agents.turnBoundaryOf(agent.session);
     return boundary.openTurnStartSeq === null && boundary.lastTurn === 0;
@@ -80,7 +81,7 @@ export function createController(ctx, { projection, presets }) {
   }
 
   function adoptDefault(agent) {
-    const config = presets.defaultConfig();
+    const config = presets.defaultConfig(snapshotOf(agent).config.baseMode);
     if (config) commit(agent, 0, config, () => { if (!canAdoptDefault(agent)) throw new SettingsError('SESSION_CHANGED'); });
   }
 
@@ -249,12 +250,16 @@ export function createController(ctx, { projection, presets }) {
     }
   }
 
-  function assertAccess(agent, signal) {
+  function assertRootHuman(agent, signal) {
     assertNotAborted(signal);
     if (ctx.agents.get(agent.id) !== agent) throw new SettingsError('SESSION_NOT_FOUND');
     if (!isRoot(agent)) throw new SettingsError('ROOT_SESSION_REQUIRED');
-    if (recordedPreset(agent) !== PRESET_ID) throw new SettingsError('WRONG_PRESET');
     if (ctx.agents.currentInitiator()) throw new SettingsError('HUMAN_ONLY');
+  }
+
+  function assertAccess(agent, signal) {
+    assertRootHuman(agent, signal);
+    if (recordedPreset(agent) !== PRESET_ID) throw new SettingsError('WRONG_PRESET');
   }
 
   function view(agent) {
@@ -276,11 +281,66 @@ export function createController(ctx, { projection, presets }) {
     await quiesce(entry);
     assertAccess(agent, signal);
     const snapshot = snapshotOf(agent);
-    const adoptable = canAdoptDefault(agent) && presets.defaultConfig() !== undefined;
+    const adoptable = canAdoptDefault(agent) && presets.defaultConfig(snapshot.config.baseMode) !== undefined;
     if (agent.status === 'idle' && (entry.error || adoptable || composition(agent) !== snapshot.config.baseMode)) {
       await requestSettle(agent);
       await quiesce(entry);
       assertAccess(agent, signal);
+    }
+    return view(agent);
+  }
+
+  function commitSwitch(agent, baseMode, signal) {
+    assertRootHuman(agent, signal);
+    if (recordedPreset(agent) === PRESET_ID) return;
+    if (inheritedBase(agent) !== baseMode) throw new SettingsError('SESSION_CHANGED');
+    if (!isBlank(agent) && composition(agent) !== baseMode) {
+      throw new SettingsError('BASE_MODE_UNAVAILABLE', { baseMode });
+    }
+    const before = snapshotOf(agent);
+    const defaultConfig = before.revision === 0 && !agent.session.header.isSeeded ? presets.defaultConfig(baseMode) : undefined;
+    const config = before.revision === 0 ? (defaultConfig ?? { ...DEFAULT_CONFIG, baseMode }) : { ...before.config, baseMode };
+    if (before.revision === 0 || before.config.baseMode !== baseMode) {
+      commit(agent, before.revision, config, () => {
+        assertRootHuman(agent, signal);
+        if (recordedPreset(agent) !== PRESET_ID && inheritedBase(agent) !== baseMode) {
+          throw new SettingsError('SESSION_CHANGED');
+        }
+      });
+    }
+    agent.session.append('agent-preset/selected', { agentPreset: PRESET_ID });
+  }
+
+  /**
+   * Switch a main conversation into Custom mode while keeping its current mode as
+   * the base mode, or read its current settings when it is already in Custom mode.
+   */
+  async function enable(agent, signal) {
+    assertRootHuman(agent, signal);
+    const entry = attach(agent);
+    await quiesce(entry);
+    assertRootHuman(agent, signal);
+    if (recordedPreset(agent) === PRESET_ID) return read(agent, signal);
+    const baseMode = inheritedBase(agent);
+    if (!isBlank(agent) && composition(agent) !== baseMode) {
+      throw new SettingsError('BASE_MODE_UNAVAILABLE', { baseMode });
+    }
+    await assertBaseAvailable(ctx.agentPresets, baseMode);
+    assertRootHuman(agent, signal);
+    await quiesce(entry);
+    assertRootHuman(agent, signal);
+    if (recordedPreset(agent) === PRESET_ID) return read(agent, signal);
+    if (inheritedBase(agent) !== baseMode) throw new SettingsError('SESSION_CHANGED');
+    if (agent.status === 'idle') {
+      await exclusive(agent, async () => {
+        commitSwitch(agent, baseMode, signal);
+        entry.dirty = false;
+        await settle(agent);
+      });
+    } else {
+      commitSwitch(agent, baseMode, signal);
+      entry.needsSettle = false;
+      install(agent, stateOf(agent).turn?.snapshot ?? snapshotOf(agent));
     }
     return view(agent);
   }
@@ -361,5 +421,5 @@ export function createController(ctx, { projection, presets }) {
     throw error;
   }
 
-  return { read, set, view, snapshotOf, assertAccess, dispose };
+  return { read, enable, set, view, snapshotOf, assertAccess, dispose };
 }

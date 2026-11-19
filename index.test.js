@@ -41,7 +41,7 @@ function host({ settings = { describe: () => [{ ns: 'locale', value: { preferenc
     tools: {}, systemPrompt: {}, profileContext: { dir: 'D:/tmp/profile' },
     storageDomain: {
       open: async () => ({
-        global: { get: () => ({ defaultTitle: null, presets: [] }), set: async () => {} },
+        global: { get: () => ({ defaultTitles: {}, presets: [] }), set: async () => {} },
         close: async () => { closed.push('presets'); },
       }),
     },

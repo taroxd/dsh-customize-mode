@@ -10,7 +10,7 @@ import { fixture as hostFixture, settle } from './test-support.js';
 const config = extra => ({ ...DEFAULT_CONFIG, ...extra });
 
 function presetStore(beforeSet) {
-  let value = { defaultTitle: null, presets: [] }, now = 0;
+  let value = { defaultTitles: {}, presets: [] }, now = 0;
   return createPresetStore({ global: { get: () => value, async set(next) { await beforeSet?.(next); value = next; } }, async close() {} }, () => {}, () => ++now);
 }
 
@@ -108,49 +108,89 @@ test('concurrent saves with the same revision commit exactly once', async () => 
   await f.dispose();
 });
 
-test('preset management saves, overwrites with confirmation, sets the default, and deletes', async () => {
+test('preset management is scoped per base mode: saves, overwrites, sets the default, and deletes', async () => {
   const f = await fixture();
   let result = await f.call({ ...savePreset('Review', { prompt: 'v1' }), note: 'For reviews' });
   assert.deepEqual(result.value.presets.map(preset => [preset.title, preset.note, preset.config.prompt]), [['Review', 'For reviews', 'v1']]);
   assert.equal((await f.call(savePreset('Review', { prompt: 'v2' }))).error.code, 'PRESET_EXISTS');
+  const ptcResult = await f.call({ ...savePreset('Review', { baseMode: 'ptc', prompt: 'ptc v1' }), note: 'PTC review' });
+  assert.deepEqual(ptcResult.value.presets.map(preset => [preset.title, preset.config.baseMode, preset.config.prompt]), [['Review', 'ptc', 'ptc v1']]);
   result = await f.call(savePreset(' Review ', { prompt: 'v2' }, true));
   assert.deepEqual(result.value.presets.map(preset => [preset.title, preset.note, preset.config.prompt]), [['Review', '', 'v2']]);
-  result = await f.call({ action: 'set-default-preset', title: 'Review' });
+  result = await f.call({ action: 'set-default-preset', baseMode: 'standard', title: 'Review' });
   assert.equal(result.value.defaultTitle, 'Review');
-  assert.deepEqual((await f.call({ action: 'list-presets' })).value, result.value);
-  result = await f.call({ action: 'delete-preset', title: 'Review' });
+  assert.deepEqual((await f.call({ action: 'list-presets', baseMode: 'standard' })).value, result.value);
+  assert.equal((await f.call({ action: 'list-presets', baseMode: 'ptc' })).value.defaultTitle, null);
+  result = await f.call({ action: 'delete-preset', baseMode: 'standard', title: 'Review' });
   assert.deepEqual(result.value, { protocol: PROTOCOL, defaultTitle: null, presets: [] });
-  assert.equal((await f.call({ action: 'delete-preset', title: 'Review' })).error.code, 'PRESET_NOT_FOUND');
+  assert.equal((await f.call({ action: 'delete-preset', baseMode: 'standard', title: 'Review' })).error.code, 'PRESET_NOT_FOUND');
+  assert.equal((await f.call({ action: 'list-presets', baseMode: 'ptc' })).value.presets.length, 1);
   assert.equal(f.first.session.events.length, 0, 'presets never touch the conversation log');
   await f.dispose();
 });
 
-test('the default preset reaches new conversations through the endpoint', async () => {
+test('a started conversation cannot list or mutate presets of another base mode', async () => {
   const f = await fixture();
-  await f.call(savePreset('Minimal', { baseMode: 'minimal', allowedTools: ['bash'] }));
-  await f.call({ action: 'set-default-preset', title: 'Minimal' });
-  const fresh = f.agent('fresh');
-  await fresh.created;
-  const result = await f.call({ action: 'get' }, { sessionId: 'fresh' });
-  assert.equal(result.value.config.baseMode, 'minimal');
-  assert.equal(fresh.composition, 'minimal');
+  f.first.startTurn(); f.first.endTurn();
+  for (const request of [
+    { action: 'list-presets', baseMode: 'ptc' },
+    savePreset('Other', { baseMode: 'ptc' }),
+    { action: 'delete-preset', baseMode: 'ptc', title: 'Other' },
+    { action: 'set-default-preset', baseMode: 'ptc', title: null },
+  ]) {
+    assert.equal((await f.call(request)).error.code, 'BASE_LOCKED');
+  }
   await f.dispose();
 });
 
-test('a blank conversation opened before the default was set adopts it on the next read', async () => {
+test('the default preset of each base mode reaches new conversations and base mode list responses', async () => {
   const f = await fixture();
-  await f.call(savePreset('PTC', { baseMode: 'ptc' }));
-  await f.call({ action: 'set-default-preset', title: 'PTC' });
+  await f.call(savePreset('StdDefault', { baseMode: 'standard', overridePrompt: true, prompt: 'Std prompt', allowedTools: ['read'] }));
+  await f.call({ action: 'set-default-preset', baseMode: 'standard', title: 'StdDefault' });
+  await f.call(savePreset('MinDefault', { baseMode: 'minimal', allowedTools: ['bash'] }));
+  await f.call({ action: 'set-default-preset', baseMode: 'minimal', title: 'MinDefault' });
+  const fresh = f.agent('fresh');
+  await fresh.created;
+  const result = await f.call({ action: 'get' }, { sessionId: 'fresh' });
+  assert.equal(result.value.config.baseMode, 'standard');
+  assert.equal(result.value.config.prompt, 'Std prompt');
+  assert.deepEqual(result.value.bases.find(base => base.id === 'minimal').defaultConfig, config({ baseMode: 'minimal', allowedTools: ['bash'] }));
+  assert.equal(result.value.bases.find(base => base.id === 'ptc').defaultConfig, undefined);
+  await f.dispose();
+});
+
+test('a blank conversation opened before the default was set adopts its base mode default on the next read', async () => {
+  const f = await fixture();
+  await f.call(savePreset('Std', { baseMode: 'standard', overridePrompt: true, prompt: 'Adopted later' }));
+  await f.call({ action: 'set-default-preset', baseMode: 'standard', title: 'Std' });
   const result = await f.call();
   assert.equal(result.value.revision, 1);
-  assert.equal(result.value.config.baseMode, 'ptc');
-  assert.equal(f.first.composition, 'ptc');
+  assert.equal(result.value.config.prompt, 'Adopted later');
+  assert.equal(f.first.composition, 'standard');
+  await f.dispose();
+});
+
+test('enable switches a conversation into Custom mode, inherits its previous mode, and adopts that mode’s default preset', async () => {
+  const f = await fixture();
+  await f.call(savePreset('StdDefault', { baseMode: 'standard', overridePrompt: true, prompt: 'Default for standard' }));
+  await f.call({ action: 'set-default-preset', baseMode: 'standard', title: 'StdDefault' });
+  f.ordinary.startTurn(); f.ordinary.endTurn();
+  const enabled = await f.call({ action: 'enable' }, { sessionId: 'ordinary' });
+  assert.equal(enabled.ok, true);
+  assert.equal(enabled.value.revision, 1);
+  assert.equal(enabled.value.baseLocked, true);
+  assert.deepEqual(enabled.value.config, config({ baseMode: 'standard', overridePrompt: true, prompt: 'Default for standard' }));
+  assert.equal(f.ctx.agentPresets.presetForSession(f.ordinary.session), PRESET_ID);
+  assert.deepEqual(enabled.value.catalog, { template: 'Default {{model}} template for standard', tools: [{ name: 'read', description: 'read in standard' }] });
+  const updated = await f.call({ action: 'set', expectedRevision: 1, config: config({ baseMode: 'standard', overridePrompt: true, prompt: 'Custom' }) }, { sessionId: 'ordinary' });
+  assert.equal(updated.ok, true);
+  assert.equal(updated.value.revision, 2);
   await f.dispose();
 });
 
 test('every action needs the exact owner browser, a main Custom mode conversation, and a human caller', async () => {
   const f = await fixture();
-  const actions = [{ action: 'get' }, { action: 'list-presets' }, savePreset('X'), { action: 'set', expectedRevision: 0, config: config() }];
+  const actions = [{ action: 'get' }, { action: 'list-presets', baseMode: 'standard' }, savePreset('X'), { action: 'set', expectedRevision: 0, config: config() }];
   for (const request of actions) {
     for (const peer of [{ principal: { kind: 'owner' }, signal: new AbortController().signal }, { principal: { kind: 'agent' }, signal: new AbortController().signal }]) {
       assert.equal((await f.call(request, { peer })).error.code, 'FORBIDDEN');

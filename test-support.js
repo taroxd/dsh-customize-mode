@@ -197,11 +197,15 @@ export function fixture({ roster = ROSTER } = {}) {
 }
 
 /** In-memory preset store with the interface the controller and endpoint use. */
-export function memoryPresets(initial = { defaultTitle: null, presets: [] }) {
+export function memoryPresets(initial = { defaultTitles: {}, presets: [] }) {
   let current = initial;
   return {
     current: () => current,
-    defaultConfig: () => current.defaultTitle === null ? undefined : current.presets.find(preset => preset.title === current.defaultTitle).config,
+    defaultConfig(baseMode = 'standard') {
+      const title = current.defaultTitles[baseMode];
+      return title === undefined ? undefined :
+        current.presets.find(preset => preset.config.baseMode === baseMode && preset.title === title).config;
+    },
     set(next) { current = next; },
   };
 }

@@ -122,34 +122,46 @@ const preset = (title, config = {}, extra = {}) => ({title, note:'', updatedAt:D
 
 /** Default Host: answers every action from simple state the test can inspect and change. */
 function host(overrides = {}) {
-  const state = {settings:settings(), presets:presetList()};
+  const state = {settings:settings(), presets:presetList(), defaultTitles:{}};
+  const forBase = baseMode => {
+    const list = state.presets.presets.filter(item => item.config.baseMode === baseMode);
+    const defaultTitle = Object.hasOwn(state.defaultTitles, baseMode) ? state.defaultTitles[baseMode] :
+      (list.some(item => item.title === state.presets.defaultTitle) ? state.presets.defaultTitle : null);
+    return presetList(list, defaultTitle);
+  };
   return {state, rpc(_channel, _endpoint, payload) {
     const request = payload.request;
     if (overrides[request.action]) return overrides[request.action](request, state);
     switch (request.action) {
-      case 'get': return ok(state.settings);
+      case 'get':
+      case 'enable': return ok(state.settings);
       case 'set': return ok({protocol:'dsh-customize-mode/v1', revision:request.expectedRevision + 1, config:request.config, baseLocked:false, warnings:[]});
       case 'describe-base': return ok({protocol:'dsh-customize-mode/v1', baseMode:request.baseMode, template:`Template of ${request.baseMode}`,
         tools:[{name:`${request.baseMode}-tool`, description:'Base tool'}]});
-      case 'list-presets': return ok(state.presets);
+      case 'list-presets': return ok(forBase(request.baseMode));
       case 'save-preset': {
-        const others = state.presets.presets.filter(item => item.title !== request.title);
+        const baseMode = request.config.baseMode;
+        const others = state.presets.presets.filter(item => !(item.config.baseMode === baseMode && item.title === request.title));
         if (others.length !== state.presets.presets.length && !request.overwrite) return ok(undefined).then(() => ({ok:false, error:{code:'PRESET_EXISTS'}}));
         state.presets = presetList([...others, preset(request.title, request.config, {note:request.note})], state.presets.defaultTitle);
-        return ok(state.presets);
+        return ok(forBase(baseMode));
       }
       case 'delete-preset':
-        state.presets = presetList(state.presets.presets.filter(item => item.title !== request.title),
+        if (state.defaultTitles[request.baseMode] === request.title) delete state.defaultTitles[request.baseMode];
+        state.presets = presetList(state.presets.presets.filter(item => !(item.config.baseMode === request.baseMode && item.title === request.title)),
           state.presets.defaultTitle === request.title ? null : state.presets.defaultTitle);
-        return ok(state.presets);
+        return ok(forBase(request.baseMode));
       case 'set-default-preset':
+        state.defaultTitles[request.baseMode] = request.title;
         state.presets = presetList(state.presets.presets, request.title);
-        return ok(state.presets);
+        return ok(forBase(request.baseMode));
     }
   }};
 }
 
-function setup({locale = 'en', preset: currentPresetId = 'customize-mode', rpc, refresh} = {}) {
+function setup(options = {}) {
+  const {locale = 'en', origin, rpc, refresh} = options;
+  const currentPresetId = Object.hasOwn(options, 'preset') ? options.preset : 'customize-mode';
   const renderer = hookRenderer(), dictionaries = {}, registrations = [], disposers = [], calls = [];
   const projection = store({revision:0});
   const localeListeners = new Set();
@@ -180,7 +192,7 @@ function setup({locale = 'en', preset: currentPresetId = 'customize-mode', rpc, 
   plugin.apply(ctx);
   const control = registrations.find(row => row.options.name === 'conversation.input.left');
   const props = {sessionId:'session-one', ...control.options.inject('session-one'), t:translate,
-    useSessions:select => select({byId:{'session-one':{projectionValues:{agentPreset:currentPreset}}}}),
+    useSessions:select => select({byId:{'session-one':{origin, projectionValues:{agentPreset:currentPreset}}}}),
     useSession:select => select({running})};
   renderer.mount(control.component, props);
   return {renderer, calls, dictionaries, registrations, projection, plugin, ctx, props, backend, t:translate,
@@ -233,17 +245,49 @@ test('settings records stay hidden across presets without reading their contents
   }
 });
 
-test('other modes never mount the control or send requests', () => {
-  const app = setup({preset:'standard'});
-  assert.equal(app.renderer.tree, null);
-  assert.equal(app.projection.size, 0);
-  app.setPreset('customize-mode');
-  assert.ok(button(app, 'Custom settings'));
-  assert.equal(app.calls.length, 0, 'mounting is not a settings read');
-  app.setPreset('standard');
-  assert.equal(app.renderer.tree, null);
-  app.dispose();
+test('the button is always visible in main conversations and hidden in subagents', () => {
+  for (const presetId of ['standard', 'ptc', 'minimal', 'cordis', 'customize-mode', undefined]) {
+    const app = setup({preset:presetId});
+    assert.ok(button(app, 'Custom settings'), String(presetId));
+    assert.equal(app.calls.length, 0, 'mounting is not a settings read');
+    if (presetId !== 'customize-mode') assert.equal(app.projection.size, 0);
+    app.dispose();
+  }
+  const subagent = setup({preset:'standard', origin:'subagent'});
+  assert.equal(subagent.renderer.tree, null);
+  assert.equal(subagent.projection.size, 0);
+  subagent.dispose();
 });
+
+for (const [locale, modeName] of [['en', 'PTC mode'], ['zh', 'PTC 模式']]) {
+  test(`clicking the button in another mode asks for confirmation, switches to Custom mode, and opens settings in ${locale}`, async () => {
+    const backend = host();
+    backend.state.settings = settings({revision:1, config:{...CONFIG, baseMode:'ptc'}});
+    const app = setup({locale, preset:'ptc', rpc:backend.rpc, refresh() { app.setPreset('customize-mode'); }});
+    const t = app.t;
+    const trigger = button(app, t('settings'));
+    click(app, trigger);
+    assert.equal(app.calls.length, 0, 'opening the confirmation dialog sends no RPC request');
+    const confirm = find(app, node => node.props.role === 'alertdialog');
+    assert.equal(text(find(app, node => node.props.id === confirm.props['aria-labelledby'])), t('confirmSwitchTitle'));
+    assert.ok(text(confirm).includes(t('confirmSwitchMessage', {name:modeName})));
+    click(app, button(app, t('cancel'), confirm));
+    assert.equal(all(app, node => node.props.role === 'alertdialog').length, 0);
+    assert.equal(mainDialog(app).host.open, false);
+    assert.equal(trigger.host.focusCalls, 1);
+    assert.equal(app.calls.length, 0);
+    click(app, trigger);
+    click(app, button(app, t('confirmSwitch'), find(app, node => node.props.role === 'alertdialog')));
+    assert.equal(all(app, node => node.props.role === 'alertdialog').length, 0);
+    assert.equal(mainDialog(app).host.open, true);
+    assert.equal(trigger.host.focusCalls, 1, 'confirming moves into the settings modal instead of refocusing the trigger');
+    await settle(app);
+    assert.deepEqual(plain(app.calls[0].slice(0, 3)), ['/api', 'customize-mode-settings', {sessionId:'session-one', request:{action:'enable'}}]);
+    assert.equal(app.refreshes, 1);
+    assert.equal(find(app, node => node.type === 'select').props.value, 'ptc');
+    app.dispose();
+  });
+}
 
 test('opening reads the settings with a cancellable request and shows the base template as a placeholder', async () => {
   const app = setup(); await open(app);
@@ -269,15 +313,31 @@ test('the base mode list names built-in modes, keeps custom names, and marks una
   }
 });
 
-test('changing the base mode loads that mode’s tools and template and saves the new base', async () => {
-  const app = setup(); await open(app);
+test('changing the base mode loads that mode’s tools, template, and default preset when configured', async () => {
+  const backend = host();
+  backend.state.settings = settings({
+    bases:[
+      {id:'standard', available:true, defaultConfig:{...CONFIG, baseMode:'standard', overridePrompt:true, prompt:'Standard default'}},
+      {id:'minimal', available:true, defaultConfig:{...CONFIG, baseMode:'minimal', overridePrompt:true, prompt:'Minimal default', allowedTools:['minimal-tool']}},
+      {id:'review', name:'Code review', available:true},
+      {id:'cordis', available:false},
+    ],
+  });
+  const app = setup({rpc:backend.rpc}); await open(app);
   change(app, find(app, node => node.type === 'select'), 'minimal');
   await settle(app);
   assert.deepEqual(plain(app.calls[1][2].request), {action:'describe-base', baseMode:'minimal'});
   assert.equal(prompt(app).props.placeholder, 'Template of minimal');
+  assert.equal(prompt(app).props.value, 'Minimal default');
   assert.ok(inputFor(app, 'minimal-tool Base tool'));
+  change(app, find(app, node => node.type === 'select'), 'review');
+  await settle(app);
+  assert.equal(prompt(app).props.value, '', 'switching to a base mode without a default preset resets to clean defaults');
+  change(app, find(app, node => node.type === 'select'), 'standard');
+  await settle(app);
+  assert.equal(prompt(app).props.value, 'Standard default');
   click(app, button(app, 'Apply')); await settle(app);
-  assert.deepEqual(plain(app.calls.at(-1)[2].request), {action:'set', expectedRevision:0, config:{...CONFIG, baseMode:'minimal'}});
+  assert.deepEqual(plain(app.calls.at(-1)[2].request), {action:'set', expectedRevision:0, config:{...CONFIG, baseMode:'standard', overridePrompt:true, prompt:'Standard default'}});
   assert.equal(mainDialog(app).host.open, false);
   app.dispose();
 });
@@ -413,7 +473,7 @@ test('saving under an existing title asks before replacing it', async () => {
 
 test('loading a preset fills the settings window and closes the preset manager at once', async () => {
   const backend = host();
-  backend.state.presets = presetList([preset('Minimal review', {baseMode:'minimal', overridePrompt:true, prompt:'Be brief', allowedTools:['bash']})]);
+  backend.state.presets = presetList([preset('Standard review', {baseMode:'standard', overridePrompt:true, prompt:'Be brief', allowedTools:['read']}, {note:'Brief review'})]);
   const app = setup({rpc:backend.rpc}); await open(app);
   const manager = await openPresets(app);
   const trigger = button(app, 'Presets');
@@ -423,23 +483,94 @@ test('loading a preset fills the settings window and closes the preset manager a
   assert.equal(mainDialog(app).host.open, true);
   await settle(app);
   assert.equal(prompt(app).props.value, 'Be brief');
-  assert.equal(find(app, node => node.type === 'select').props.value, 'minimal');
-  assert.match(text(app.renderer.tree), /Loaded “Minimal review”\. Click “Apply”/);
+  assert.equal(find(app, node => node.type === 'select').props.value, 'standard');
+  assert.match(text(app.renderer.tree), /Loaded “Standard review”\. Click “Apply”/);
   assert.equal(app.actions().filter(action => action === 'set').length, 0, 'loading does not apply anything by itself');
   click(app, button(app, 'Apply')); await settle(app);
-  assert.deepEqual(plain(app.calls.at(-1)[2].request.config), {...CONFIG, baseMode:'minimal', overridePrompt:true, prompt:'Be brief', allowedTools:['bash']});
+  assert.deepEqual(plain(app.calls.at(-1)[2].request.config), {...CONFIG, baseMode:'standard', overridePrompt:true, prompt:'Be brief', allowedTools:['read']});
   app.dispose();
 });
 
-test('loading a preset into a started conversation keeps the current base mode', async () => {
+test('the preset manager shows only presets of the current base mode', async () => {
   const backend = host();
-  backend.state.settings = settings({baseLocked:true});
-  backend.state.presets = presetList([preset('Minimal review', {baseMode:'minimal', prompt:'x'})]);
+  backend.state.presets = presetList([
+    preset('Standard preset', {baseMode:'standard', prompt:'std'}),
+    preset('Minimal preset', {baseMode:'minimal', prompt:'min'}),
+  ]);
   const app = setup({rpc:backend.rpc}); await open(app);
-  click(app, button(app, 'Load', await openPresets(app)));
+  let manager = await openPresets(app);
+  assert.deepEqual(plain(app.calls.at(-1)[2].request), {action:'list-presets', baseMode:'standard'});
+  assert.ok(text(manager).includes('Standard preset'));
+  assert.equal(text(manager).includes('Minimal preset'), false);
+  click(app, button(app, 'Close', manager));
+  change(app, find(app, node => node.type === 'select'), 'minimal');
   await settle(app);
-  assert.equal(find(app, node => node.type === 'select').props.value, 'standard');
-  assert.match(text(app.renderer.tree), /its base mode \(Minimal mode\) was not applied/);
+  manager = await openPresets(app);
+  assert.deepEqual(plain(app.calls.at(-1)[2].request), {action:'list-presets', baseMode:'minimal'});
+  assert.ok(text(manager).includes('Minimal preset'));
+  assert.equal(text(manager).includes('Standard preset'), false);
+  app.dispose();
+});
+
+test('saving or loading a preset remembers its name and note in the session, cleared on base mode change but kept on delete', async () => {
+  const backend = host();
+  backend.state.settings = settings({
+    config:{...CONFIG, baseMode:'standard', overridePrompt:true, prompt:'From default'},
+    bases:[
+      {id:'standard', available:true, defaultConfig:{...CONFIG, baseMode:'standard', overridePrompt:true, prompt:'From default'}},
+      {id:'minimal', available:true},
+    ],
+  });
+  backend.state.presets = presetList([
+    preset('Default preset', {baseMode:'standard', overridePrompt:true, prompt:'From default'}, {note:'Default note'}),
+    preset('Review', {baseMode:'standard', overridePrompt:true, prompt:'Review prompt'}, {note:'Review note'}),
+  ], 'Default preset');
+  const app = setup({rpc:backend.rpc}); await open(app);
+  const nameInput = () => find(app, node => node.type === 'input' && node.props.placeholder === app.t('presetNamePlaceholder'));
+  const noteInput = () => find(app, node => node.type === 'textarea' && node.props.placeholder === app.t('presetNotePlaceholder'));
+
+  // Automatically adopted default preset is not pre-filled.
+  let manager = await openPresets(app);
+  assert.equal(nameInput().props.value, '');
+  assert.equal(noteInput().props.value, '');
+
+  // Loading a preset remembers its name and note, including after closing and reopening the settings window.
+  click(app, button(app, 'Load', all(app, node => node.type === 'li')[1]));
+  await settle(app);
+  click(app, button(app, 'Apply'));
+  await settle(app);
+  await open(app);
+  manager = await openPresets(app);
+  assert.equal(nameInput().props.value, 'Review');
+  assert.equal(noteInput().props.value, 'Review note');
+
+  // Saving a preset remembers the newly saved name and note.
+  change(app, nameInput(), '  Updated review  ');
+  change(app, noteInput(), '  Updated note  ');
+  submit(app, find(app, node => node.type === 'form'));
+  await settle(app);
+  click(app, button(app, 'Close', manager));
+  manager = await openPresets(app);
+  assert.equal(nameInput().props.value, 'Updated review');
+  assert.equal(noteInput().props.value, 'Updated note');
+
+  // Deleting the preset does not clear the remembered name and note.
+  const targetRow = all(app, node => node.type === 'li').find(row => text(row).includes('Updated review'));
+  click(app, button(app, 'Delete', targetRow));
+  click(app, button(app, 'Delete', find(app, node => node.props.role === 'alertdialog')));
+  await settle(app);
+  click(app, button(app, 'Close', manager));
+  manager = await openPresets(app);
+  assert.equal(nameInput().props.value, 'Updated review');
+  assert.equal(noteInput().props.value, 'Updated note');
+  click(app, button(app, 'Close', manager));
+
+  // Switching the base mode clears the remembered name and note.
+  change(app, find(app, node => node.type === 'select'), 'minimal');
+  await settle(app);
+  manager = await openPresets(app);
+  assert.equal(nameInput().props.value, '');
+  assert.equal(noteInput().props.value, '');
   app.dispose();
 });
 
@@ -450,17 +581,17 @@ test('the default preset can be set, removed, and deleted with a warning', async
   let manager = await openPresets(app);
   const rows = () => all(app, node => node.type === 'li');
   click(app, button(app, 'Set as default', rows()[1])); await settle(app);
-  assert.deepEqual(plain(app.calls.at(-1)[2].request), {action:'set-default-preset', title:'B'});
+  assert.deepEqual(plain(app.calls.at(-1)[2].request), {action:'set-default-preset', baseMode:'standard', title:'B'});
   assert.ok(text(rows()[1]).includes('Default'));
   click(app, button(app, 'Remove default', rows()[1])); await settle(app);
-  assert.deepEqual(plain(app.calls.at(-1)[2].request), {action:'set-default-preset', title:null});
+  assert.deepEqual(plain(app.calls.at(-1)[2].request), {action:'set-default-preset', baseMode:'standard', title:null});
   click(app, button(app, 'Set as default', rows()[0])); await settle(app);
   const deleteButton = button(app, 'Delete', rows()[0]);
   click(app, deleteButton);
   const confirm = find(app, node => node.props.role === 'alertdialog');
   assert.match(text(confirm), /This is the default preset/);
   click(app, button(app, 'Delete', confirm)); await settle(app);
-  assert.deepEqual(plain(app.calls.at(-1)[2].request), {action:'delete-preset', title:'A'});
+  assert.deepEqual(plain(app.calls.at(-1)[2].request), {action:'delete-preset', baseMode:'standard', title:'A'});
   assert.deepEqual(rows().map(row => text(row).split(' ')[0]), ['B']);
   manager = dialogTitled(app, 'Presets');
   assert.equal(manager.host.open, true, 'deleting keeps the manager open');
@@ -523,14 +654,17 @@ test('reopening does not let an earlier read overwrite the newer one', async () 
   app.dispose();
 });
 
-test('leaving Custom mode aborts a pending save and late results cannot update the unmounted window', async () => {
+test('leaving Custom mode aborts a pending save, closes the window, and ignores late results', async () => {
   const save = deferred();
   const app = setup({rpc:host({set: () => save.promise}).rpc});
   await open(app); click(app, button(app, 'Apply'));
   app.setPreset('standard');
   assert.equal(app.calls[1][3].aborted, true);
+  assert.equal(mainDialog(app).host.open, false);
   save.resolve({ok:true, value:{protocol:'dsh-customize-mode/v1', revision:1, config:CONFIG, baseLocked:false, warnings:[]}}); await settle(app);
-  assert.equal(app.renderer.tree, null); assert.equal(app.renderer.lateUpdates, 0); assert.equal(app.refreshes, 0);
+  assert.equal(mainDialog(app).host.open, false);
+  assert.ok(button(app, 'Custom settings'));
+  assert.equal(app.renderer.lateUpdates, 0); assert.equal(app.refreshes, 0);
   app.dispose();
 });
 

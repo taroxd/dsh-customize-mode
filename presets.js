@@ -1,19 +1,39 @@
 import { createHash } from 'node:crypto';
 import { z } from 'zod';
-import { presetSchema, MAX_SETTINGS_BYTES } from './state.js';
+import { baseModeSchema, presetSchema, DEFAULT_BASE_MODE, MAX_SETTINGS_BYTES } from './state.js';
 import { SettingsError } from './errors.js';
 
 export const MAX_PRESETS = 100;
 /** The whole collection is rewritten on every change, so its size is bounded as well. */
 export const MAX_STORE_BYTES = 4 * MAX_SETTINGS_BYTES;
 
-const storeSchema = z.strictObject({
-  defaultTitle: z.string().nullable(),
-  presets: z.array(presetSchema).max(MAX_PRESETS),
-}).refine(store => new Set(store.presets.map(preset => preset.title)).size === store.presets.length, 'duplicate preset title')
-  .refine(store => store.defaultTitle === null || store.presets.some(preset => preset.title === store.defaultTitle), 'unknown default preset');
+const rawStoreSchema = z.union([
+  z.strictObject({
+    defaultTitles: z.record(baseModeSchema, z.string()),
+    presets: z.array(presetSchema).max(MAX_PRESETS),
+  }),
+  z.strictObject({
+    defaultTitle: z.string().nullable(),
+    presets: z.array(presetSchema).max(MAX_PRESETS),
+  }).transform(({ defaultTitle, presets }) => {
+    if (defaultTitle === null) return { defaultTitles: {}, presets };
+    const match = presets.find(preset => preset.title === defaultTitle);
+    return { defaultTitles: { [match?.config.baseMode ?? DEFAULT_BASE_MODE]: defaultTitle }, presets };
+  }),
+]);
 
-const EMPTY_STORE = Object.freeze({ defaultTitle: null, presets: Object.freeze([]) });
+const storeSchema = rawStoreSchema
+  .refine(
+    store => new Set(store.presets.map(preset => `${preset.config.baseMode}\0${preset.title}`)).size === store.presets.length,
+    'duplicate preset title',
+  )
+  .refine(
+    store => Object.entries(store.defaultTitles).every(([baseMode, title]) =>
+      store.presets.some(preset => preset.config.baseMode === baseMode && preset.title === title)),
+    'unknown default preset',
+  );
+
+const EMPTY_STORE = Object.freeze({ defaultTitles: Object.freeze({}), presets: Object.freeze([]) });
 
 function freeze(store) {
   for (const preset of store.presets) {
@@ -21,15 +41,16 @@ function freeze(store) {
     Object.freeze(preset.config);
     Object.freeze(preset);
   }
+  Object.freeze(store.defaultTitles);
   Object.freeze(store.presets);
   return Object.freeze(store);
 }
 
 /**
- * Profile-wide collection of named settings presets, one of which may be the
- * default that new Custom mode conversations start with. Writes are queued so
- * each change is computed from the last durable collection, and memory changes
- * only after the backend acknowledges the write.
+ * Profile-wide collection of named settings presets, scoped per base mode,
+ * with an independent default preset per base mode. Writes are queued so each
+ * change is computed from the last durable collection, and memory changes only
+ * after the backend acknowledges the write.
  */
 export function createPresetStore(domain, report, now = Date.now) {
   let current = freeze(storeSchema.parse(domain.global.get()));
@@ -51,39 +72,54 @@ export function createPresetStore(domain, report, now = Date.now) {
     return operation;
   }
 
-  const find = (store, title) => store.presets.find(preset => preset.title === title);
-  function assertExists(store, title) {
-    if (!find(store, title)) throw new SettingsError('PRESET_NOT_FOUND', { title });
+  const find = (store, baseMode, title) =>
+    store.presets.find(preset => preset.config.baseMode === baseMode && preset.title === title);
+  function assertExists(store, baseMode, title) {
+    const preset = find(store, baseMode, title);
+    if (!preset) throw new SettingsError('PRESET_NOT_FOUND', { title });
+    return preset;
   }
 
   return {
     current: () => current,
-    /** Settings of the default preset, or undefined when none is chosen. */
-    defaultConfig: () => current.defaultTitle === null ? undefined : find(current, current.defaultTitle).config,
+    /** Settings of the default preset for `baseMode`, or undefined when none is chosen. */
+    defaultConfig(baseMode = DEFAULT_BASE_MODE) {
+      const title = current.defaultTitles[baseMode];
+      return title === undefined ? undefined : find(current, baseMode, title).config;
+    },
     save({ title, note, config, overwrite }, authorize) {
       return enqueue(authorize, store => {
         const preset = { title, note, config, updatedAt: now() };
-        if (!find(store, title)) {
+        const existing = find(store, config.baseMode, title);
+        if (!existing) {
           if (store.presets.length >= MAX_PRESETS) throw new SettingsError('PRESETS_FULL');
           return { ...store, presets: [...store.presets, preset] };
         }
         if (!overwrite) throw new SettingsError('PRESET_EXISTS', { title });
-        return { ...store, presets: store.presets.map(existing => existing.title === title ? preset : existing) };
+        return { ...store, presets: store.presets.map(item => item === existing ? preset : item) };
       });
     },
-    remove(title, authorize) {
+    remove(baseMode, title, authorize) {
       return enqueue(authorize, store => {
-        assertExists(store, title);
+        const target = assertExists(store, baseMode, title);
+        const defaultTitles = { ...store.defaultTitles };
+        if (defaultTitles[baseMode] === title) delete defaultTitles[baseMode];
         return {
-          defaultTitle: store.defaultTitle === title ? null : store.defaultTitle,
-          presets: store.presets.filter(preset => preset.title !== title),
+          defaultTitles,
+          presets: store.presets.filter(preset => preset !== target),
         };
       });
     },
-    setDefault(title, authorize) {
+    setDefault(baseMode, title, authorize) {
       return enqueue(authorize, store => {
-        if (title !== null) assertExists(store, title);
-        return { ...store, defaultTitle: title };
+        const defaultTitles = { ...store.defaultTitles };
+        if (title === null) {
+          delete defaultTitles[baseMode];
+        } else {
+          assertExists(store, baseMode, title);
+          defaultTitles[baseMode] = title;
+        }
+        return { ...store, defaultTitles };
       });
     },
     close() {

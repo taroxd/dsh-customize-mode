@@ -43,12 +43,13 @@ const revisionSchema = z.number().int().min(0).max(Number.MAX_SAFE_INTEGER - 1);
 
 export const requestSchema = z.discriminatedUnion('action', [
   z.strictObject({ action: z.literal('get') }),
+  z.strictObject({ action: z.literal('enable') }),
   z.strictObject({ action: z.literal('describe-base'), baseMode: baseModeSchema }),
   z.strictObject({ action: z.literal('set'), expectedRevision: revisionSchema, config: configSchema }),
-  z.strictObject({ action: z.literal('list-presets') }),
+  z.strictObject({ action: z.literal('list-presets'), baseMode: baseModeSchema }),
   z.strictObject({ action: z.literal('save-preset'), title: titleSchema, note: noteSchema, config: configSchema, overwrite: z.boolean() }),
-  z.strictObject({ action: z.literal('delete-preset'), title: titleSchema }),
-  z.strictObject({ action: z.literal('set-default-preset'), title: titleSchema.nullable() }),
+  z.strictObject({ action: z.literal('delete-preset'), baseMode: baseModeSchema, title: titleSchema }),
+  z.strictObject({ action: z.literal('set-default-preset'), baseMode: baseModeSchema, title: titleSchema.nullable() }),
 ]);
 
 const payloadSchema = z.strictObject({
@@ -92,6 +93,13 @@ export function fold(state, event) {
   // Pin the snapshot when a turn starts so saves during the turn only affect later turns.
   if (event.type === 'turn/start') return { ...state, turn: { number: data.turn, snapshot: state.snapshot } };
   if (event.type === 'turn/end' && state.turn?.number === data.turn) return { ...state, turn: null };
+  // Switching into Custom mode during a turn pins the inherited base mode for the rest of that turn.
+  if (event.type === 'agent-preset/selected' && data.agentPreset === PRESET_ID && state.turn) {
+    const pinned = state.turn.snapshot.revision === 0
+      ? { ...state.turn.snapshot, config: { ...DEFAULT_CONFIG, baseMode: state.snapshot.config.baseMode } }
+      : state.snapshot;
+    return { ...state, turn: { ...state.turn, snapshot: pinned } };
+  }
   if (event.type === 'command/run' && data.name === PRESET_ID && data.source?.kind === 'user' && typeof data.commandId === 'string') {
     return state.pending.includes(data.commandId) ? state : { ...state, pending: [...state.pending, data.commandId] };
   }

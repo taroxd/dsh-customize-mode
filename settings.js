@@ -12,7 +12,11 @@ const failure = error => ({ ok: false, error: diagnostic(error) });
 const respond = (rpcId, result, status = 200) => Response.json({ type: 'server-response', rpcId, result }, {
   status, headers: { 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' },
 });
-const presetList = store => ({ protocol: PROTOCOL, defaultTitle: store.defaultTitle, presets: store.presets });
+const presetList = (store, baseMode) => ({
+  protocol: PROTOCOL,
+  defaultTitle: store.defaultTitles[baseMode] ?? null,
+  presets: store.presets.filter(preset => preset.config.baseMode === baseMode),
+});
 
 async function readEnvelope(request, signal, reportCleanupError) {
   if (Number(request.headers.get('content-length')) > MAX_ENVELOPE_BYTES) throw new SettingsError('REQUEST_TOO_LARGE');
@@ -72,8 +76,8 @@ export async function createHost(ctx, { presets, describeBase = createBaseDescri
     }
   }
 
-  async function read(agent, signal) {
-    const { config: { baseMode } } = await controller.read(agent, signal);
+  async function read(agent, signal, { enable = false } = {}) {
+    const { config: { baseMode } } = await (enable ? controller.enable(agent, signal) : controller.read(agent, signal));
     const [bases, catalog] = await Promise.all([
       waitWithSignal(() => listBases(ctx.agentPresets), signal),
       // The dialog still opens for an unavailable base, so the user can see the problem and pick another one.
@@ -85,28 +89,47 @@ export async function createHost(ctx, { presets, describeBase = createBaseDescri
     controller.assertAccess(agent, signal);
     const value = controller.view(agent);
     if (value.config.baseMode !== baseMode) throw new SettingsError('REVISION_CONFLICT');
-    return { protocol: PROTOCOL, ...value, bases, catalog };
+    return {
+      protocol: PROTOCOL,
+      ...value,
+      bases: bases.map(base => {
+        const defaultConfig = presets.defaultConfig(base.id);
+        return defaultConfig ? { ...base, defaultConfig } : base;
+      }),
+      catalog,
+    };
+  }
+
+  function assertPresetBase(agent, baseMode, signal) {
+    controller.assertAccess(agent, signal);
+    if (controller.view(agent).baseLocked && controller.snapshotOf(agent).config.baseMode !== baseMode) {
+      throw new SettingsError('BASE_LOCKED');
+    }
   }
 
   function perform(agent, operation, authorize, signal) {
     switch (operation.action) {
       case 'get': return read(agent, signal);
+      case 'enable': return read(agent, signal, { enable: true });
       case 'set': return controller.set(agent, operation, signal).then(value => ({ protocol: PROTOCOL, ...value }));
       case 'describe-base':
         controller.assertAccess(agent, signal);
         return describe(operation.baseMode, signal).then(catalog => ({ protocol: PROTOCOL, baseMode: operation.baseMode, ...catalog }));
       case 'list-presets':
-        controller.assertAccess(agent, signal);
-        return presetList(presets.current());
+        assertPresetBase(agent, operation.baseMode, signal);
+        return presetList(presets.current(), operation.baseMode);
       case 'save-preset':
-        controller.assertAccess(agent, signal);
-        return presets.save(operation, authorize).then(presetList);
+        assertPresetBase(agent, operation.config.baseMode, signal);
+        return presets.save(operation, () => { authorize(); assertPresetBase(agent, operation.config.baseMode, signal); })
+          .then(store => presetList(store, operation.config.baseMode));
       case 'delete-preset':
-        controller.assertAccess(agent, signal);
-        return presets.remove(operation.title, authorize).then(presetList);
+        assertPresetBase(agent, operation.baseMode, signal);
+        return presets.remove(operation.baseMode, operation.title, () => { authorize(); assertPresetBase(agent, operation.baseMode, signal); })
+          .then(store => presetList(store, operation.baseMode));
       case 'set-default-preset':
-        controller.assertAccess(agent, signal);
-        return presets.setDefault(operation.title, authorize).then(presetList);
+        assertPresetBase(agent, operation.baseMode, signal);
+        return presets.setDefault(operation.baseMode, operation.title, () => { authorize(); assertPresetBase(agent, operation.baseMode, signal); })
+          .then(store => presetList(store, operation.baseMode));
     }
   }
 
