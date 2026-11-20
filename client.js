@@ -429,7 +429,9 @@ window.__ModuleLoader__.load({
               rememberedPresets.delete(sessionId);
             }
             setSettings(next);
-            setDraft(next.config);
+            // A blank conversation without saved settings starts its draft from the default preset; nothing is saved until Apply.
+            const preset = next.revision === 0 && !next.baseLocked ? next.bases.find(base => base.id === next.config.baseMode)?.defaultConfig : undefined;
+            setDraft(preset ? {...preset, allowedTools: preset.allowedTools && [...preset.allowedTools]} : next.config);
             setCatalogs({[next.config.baseMode]: next.catalog ?? {error:'BASE_MODE_UNAVAILABLE'}});
             if (enable) Promise.resolve().then(() => ctx.sessions.refreshProjections(sessionId)).catch(() => {});
           },

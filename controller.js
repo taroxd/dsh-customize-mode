@@ -85,10 +85,13 @@ export function createController(ctx, { projection, presets }) {
     if (config) commit(agent, 0, config, () => { if (!canAdoptDefault(agent)) throw new SettingsError('SESSION_CHANGED'); });
   }
 
-  /** Bring a reserved agent in line with its settings: adopt the default preset, rebind the base, install the policy. */
-  async function settle(agent) {
+  /**
+   * Bring a reserved agent in line with its settings: adopt the default preset, rebind the base, install the policy.
+   * @param options.adopt - Whether a blank conversation may adopt its default preset; a settings read only repairs.
+   */
+  async function settle(agent, { adopt = true } = {}) {
     try {
-      if (canAdoptDefault(agent)) adoptDefault(agent);
+      if (adopt && canAdoptDefault(agent)) adoptDefault(agent);
       await reconcile(agent);
     } catch (error) {
       report('the base mode could not be loaded', error);
@@ -111,8 +114,9 @@ export function createController(ctx, { projection, presets }) {
         try { return await operation(); }
         finally {
           while (entry.dirty && !disposed) {
-            entry.dirty = false;
-            await settle(agent);
+            const adopt = entry.dirtyAdopt;
+            entry.dirty = entry.dirtyAdopt = false;
+            await settle(agent, { adopt });
           }
         }
       });
@@ -123,8 +127,9 @@ export function createController(ctx, { projection, presets }) {
       if (entry.job === tracked) entry.job = undefined;
       // A request that arrived after the last settle pass still needs one.
       if (entry.dirty && !disposed && entries.get(agent) === entry) {
-        entry.dirty = false;
-        requestSettle(agent);
+        const adopt = entry.dirtyAdopt;
+        entry.dirty = entry.dirtyAdopt = false;
+        requestSettle(agent, { adopt });
       }
     });
     entry.job = tracked;
@@ -132,14 +137,15 @@ export function createController(ctx, { projection, presets }) {
   }
 
   /** Settle when the agent can be reserved; a request during our own job is folded into it. */
-  function requestSettle(agent) {
+  function requestSettle(agent, { adopt = true } = {}) {
     const entry = entries.get(agent);
     if (!entry || disposed) return undefined;
     if (entry.job) {
       entry.dirty = true;
+      entry.dirtyAdopt ||= adopt;
       return entry.job;
     }
-    try { return exclusive(agent, () => settle(agent)).catch(() => {}); }
+    try { return exclusive(agent, () => settle(agent, { adopt })).catch(() => {}); }
     catch {
       // Someone else holds the agent. Its next turn is stopped if the base mode is wrong, and the agent settles once idle.
       entry.needsSettle = true;
@@ -191,7 +197,7 @@ export function createController(ctx, { projection, presets }) {
 
   function attach(agent) {
     if (entries.has(agent)) return entries.get(agent);
-    const entry = { applying: false, dirty: false, needsSettle: false };
+    const entry = { applying: false, dirty: false, dirtyAdopt: false, needsSettle: false };
     entries.set(agent, entry);
     entry.dispose = agent.ctx.effect(() => {
       const disposers = [];
@@ -272,8 +278,9 @@ export function createController(ctx, { projection, presets }) {
   }
 
   /**
-   * Current settings. An idle conversation is settled first when its settings are not in force,
-   * which is also how it is repaired, or when a blank one can still adopt the default preset.
+   * Current settings. An idle conversation whose settings are not in force is settled first, which is
+   * also how it is repaired. A read never writes settings: a blank conversation without saved settings
+   * keeps them until the user saves, and the client pre-fills its draft from the default preset.
    */
   async function read(agent, signal) {
     assertAccess(agent, signal);
@@ -281,9 +288,8 @@ export function createController(ctx, { projection, presets }) {
     await quiesce(entry);
     assertAccess(agent, signal);
     const snapshot = snapshotOf(agent);
-    const adoptable = canAdoptDefault(agent) && presets.defaultConfig(snapshot.config.baseMode) !== undefined;
-    if (agent.status === 'idle' && (entry.error || adoptable || composition(agent) !== snapshot.config.baseMode)) {
-      await requestSettle(agent);
+    if (agent.status === 'idle' && (entry.error || composition(agent) !== snapshot.config.baseMode)) {
+      await requestSettle(agent, { adopt: false });
       await quiesce(entry);
       assertAccess(agent, signal);
     }
@@ -298,9 +304,10 @@ export function createController(ctx, { projection, presets }) {
       throw new SettingsError('BASE_MODE_UNAVAILABLE', { baseMode });
     }
     const before = snapshotOf(agent);
-    const defaultConfig = before.revision === 0 && !agent.session.header.isSeeded ? presets.defaultConfig(baseMode) : undefined;
-    const config = before.revision === 0 ? (defaultConfig ?? { ...DEFAULT_CONFIG, baseMode }) : { ...before.config, baseMode };
+    // Settings already recorded for this base, including ones a fork inherited, are kept. Otherwise, as when the
+    // earlier settings were for another base, this base's default preset applies, or clean defaults without one.
     if (before.revision === 0 || before.config.baseMode !== baseMode) {
+      const config = presets.defaultConfig(baseMode) ?? { ...DEFAULT_CONFIG, baseMode };
       commit(agent, before.revision, config, () => {
         assertRootHuman(agent, signal);
         if (recordedPreset(agent) !== PRESET_ID && inheritedBase(agent) !== baseMode) {
@@ -334,7 +341,7 @@ export function createController(ctx, { projection, presets }) {
     if (agent.status === 'idle') {
       await exclusive(agent, async () => {
         commitSwitch(agent, baseMode, signal);
-        entry.dirty = false;
+        entry.dirty = entry.dirtyAdopt = false;
         await settle(agent);
       });
     } else {

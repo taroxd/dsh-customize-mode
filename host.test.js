@@ -313,7 +313,30 @@ test('enabling Custom mode rejects unavailable bases, subagents, and agent calle
   await f.dispose();
 });
 
-test('resumed, forked, and started conversations never adopt the default preset', async () => {
+test('enabling Custom mode in a fork adopts the inherited base mode’s default unless settings for that base already exist', async () => {
+  const presets = memoryPresets({
+    defaultTitles: { minimal: 'Min' },
+    presets: [{ title: 'Min', note: '', updatedAt: 1, config: config({ baseMode: 'minimal', overridePrompt: true, prompt: 'Minimal default' }) }],
+  });
+  const f = await controllerFixture({}, presets);
+  const started = [{ type: 'turn/start', data: { turn: 1 } }, { type: 'turn/end', data: { turn: 1 } }];
+  const otherBase = [run('old'), done('old', 1, config({ baseMode: 'standard', overridePrompt: true, prompt: 'Old standard prompt', allowedTools: [] })), ...started];
+  const fresh = f.agent('fresh-fork', { isSeeded: true, seed: started, preset: 'minimal', composition: 'minimal' });
+  const switched = f.agent('switched-fork', { isSeeded: true, seed: otherBase, preset: 'minimal', composition: 'minimal' });
+  const sameBase = [run('same'), done('same', 1, config({ baseMode: 'minimal', prompt: 'Kept' })), ...started];
+  const kept = f.agent('kept-fork', { isSeeded: true, seed: sameBase, preset: 'minimal', composition: 'minimal' });
+  await fresh.created; await switched.created; await kept.created;
+  assert.deepEqual((await f.enable(fresh)).config, config({ baseMode: 'minimal', overridePrompt: true, prompt: 'Minimal default' }));
+  const value = await f.enable(switched);
+  assert.equal(value.revision, 2);
+  assert.deepEqual(value.config, config({ baseMode: 'minimal', overridePrompt: true, prompt: 'Minimal default' }), 'settings saved for another base are not carried over');
+  const unchanged = await f.enable(kept);
+  assert.equal(unchanged.revision, 1);
+  assert.equal(unchanged.config.prompt, 'Kept');
+  await f.dispose();
+});
+
+test('resumed, forked, and started conversations never adopt the default preset on their own', async () => {
   const presets = memoryPresets({ defaultTitles: { standard: 'X' }, presets: [{ title: 'X', note: '', updatedAt: 1, config: config({ prompt: 'default' }) }] });
   const f = await controllerFixture({}, presets);
   const started = [{ type: 'turn/start', data: { turn: 1 } }, { type: 'turn/end', data: { turn: 1 } }];

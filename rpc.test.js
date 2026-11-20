@@ -23,7 +23,7 @@ async function fixture(options = {}) {
     browserPeer,
     admit: request => admissions.get(request) ?? { rejection: 401 },
     fetch: { register(route) {
-      assert.equal(route.path, SETTINGS_PATH); assert.deepEqual(route.methods, ['POST']); assert.equal(route.requestBody, 'buffered');
+      assert.equal(route.path, SETTINGS_PATH); assert.deepEqual(route.methods, ['POST']); assert.equal(route.requestBody, 'streaming');
       routes.set(route.path, route); handler = route.fetch;
       return async () => { detached = true; routes.delete(route.path); await cleanupGate; handler = undefined; };
     } },
@@ -159,13 +159,15 @@ test('the default preset of each base mode reaches new conversations and base mo
   await f.dispose();
 });
 
-test('a blank conversation opened before the default was set adopts its base mode default on the next read', async () => {
+test('reading a blank conversation opened before the default was set writes nothing and offers that default', async () => {
   const f = await fixture();
   await f.call(savePreset('Std', { baseMode: 'standard', overridePrompt: true, prompt: 'Adopted later' }));
   await f.call({ action: 'set-default-preset', baseMode: 'standard', title: 'Std' });
   const result = await f.call();
-  assert.equal(result.value.revision, 1);
-  assert.equal(result.value.config.prompt, 'Adopted later');
+  assert.equal(result.value.revision, 0);
+  assert.deepEqual(result.value.config, DEFAULT_CONFIG);
+  assert.equal(result.value.bases.find(base => base.id === 'standard').defaultConfig.prompt, 'Adopted later');
+  assert.equal(f.first.session.events.length, 0, 'opening the settings never writes the conversation log');
   assert.equal(f.first.composition, 'standard');
   await f.dispose();
 });

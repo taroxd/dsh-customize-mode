@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -25,6 +25,10 @@ test('Loader entry owns the preset, which no YAML row may declare', () => {
   assert.deepEqual(rows.map(row => row.id), [PRESET_ID], 'the language-dependent preset must not be a YAML row');
 });
 
+test('the package ships only the current runtime version', () => {
+  assert.deepEqual(manifest.files.filter(entry => entry.startsWith('runtime')), [`runtime/${manifest.version}/*.js`]);
+});
+
 test('preset copy follows the interface language with an English baseline', () => {
   assert.equal(presetCopy('en').name, 'Custom mode');
   assert.match(presetCopy('en').description, /^Build on any mode/);
@@ -44,8 +48,11 @@ test('runtime build is reproducible and works from a directory with spaces', asy
   for (const name of names) {
     await writeFile(new URL(name, fixture), await readFile(new URL(name, root)));
   }
+  await mkdir(new URL('runtime/0.0.1/', fixture), { recursive: true });
+  await writeFile(new URL('runtime/0.0.1/index.js', fixture), '');
   const result = await buildRuntime(fixture);
   assert.equal(result.entry, manifest.exports['.']);
+  assert.deepEqual(await readdir(new URL('runtime/', fixture)), [manifest.version], 'stale runtime versions are removed');
   for (const name of HOST_MODULES) {
     const built = new URL(`runtime/${manifest.version}/${name}`, fixture);
     assert.deepEqual(await readFile(built), await readFile(new URL(name, root)));

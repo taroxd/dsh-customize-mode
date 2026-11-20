@@ -342,6 +342,25 @@ test('changing the base mode loads that mode’s tools, template, and default pr
   app.dispose();
 });
 
+test('a blank conversation without saved settings starts its draft from the default preset and saves only on Apply', async () => {
+  const backend = host();
+  backend.state.settings = settings({
+    bases:[{id:'standard', available:true, defaultConfig:{...CONFIG, overridePrompt:true, prompt:'Standard default'}}],
+  });
+  const app = setup({rpc:backend.rpc}); await open(app);
+  assert.equal(prompt(app).props.value, 'Standard default');
+  assert.equal(app.calls.length, 1, 'opening only reads');
+  click(app, button(app, 'Apply')); await settle(app);
+  assert.deepEqual(plain(app.calls.at(-1)[2].request), {action:'set', expectedRevision:0, config:{...CONFIG, overridePrompt:true, prompt:'Standard default'}});
+  app.dispose();
+  for (const overrides of [{revision:1}, {baseLocked:true}]) {
+    backend.state.settings = settings({...overrides, bases:[{id:'standard', available:true, defaultConfig:{...CONFIG, overridePrompt:true, prompt:'Standard default'}}]});
+    const other = setup({rpc:backend.rpc}); await open(other);
+    assert.equal(prompt(other).props.value, '', JSON.stringify(overrides));
+    other.dispose();
+  }
+});
+
 test('a started conversation shows its base mode as fixed', async () => {
   const {rpc, state} = host();
   state.settings = settings({baseLocked:true});

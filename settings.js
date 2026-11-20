@@ -168,7 +168,8 @@ export async function createHost(ctx, { presets, describeBase = createBaseDescri
 
   let detach;
   try {
-    detach = ctx.connection.fetch.register({ path: SETTINGS_PATH, methods: ['POST'], requestBody: 'buffered', fetch: request => {
+    // A streaming body lets the reader below stop at MAX_ENVELOPE_BYTES; a buffered route would first take the carrier's much larger cap into memory.
+    detach = ctx.connection.fetch.register({ path: SETTINGS_PATH, methods: ['POST'], requestBody: 'streaming', fetch: request => {
       const pending = fetchSettings(request).catch(error => {
         ctx.logger.warn('customize-mode: settings transport failed', error);
         return respond('invalid-request', failure(new SettingsError('SETTINGS_FAILED')), 500);
