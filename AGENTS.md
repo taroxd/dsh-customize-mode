@@ -4,7 +4,7 @@
 
 `dsh-customize-mode` is a DSH Web/Desktop bundle providing a `customize-mode` preset, a settings RPC endpoint, and a bilingual settings UI.
 
-- Target DSH version: `0.2.2-rc.1`, declared as `engines.dsh` `>=0.2.2-rc.1 <0.3.0-0`; development runtime: Node.js 24+.
+- Target DSH version: `0.3.0-rc.2`, declared as `engines.dsh` `>=0.3.0-rc.2 <0.4.0-0`; development runtime: Node.js 24+.
 - Runtime dependency: `zod`. React and host services are provided by DSH.
 - Commands: `pnpm install --frozen-lockfile`, `pnpm test`, `pnpm build`.
 - Keep source code, comments, tests, and documentation in English. Chinese is used in UI translations and localized test cases.
@@ -43,7 +43,7 @@
 
 ## Version Compatibility
 
-The plugin requires DSH `0.2.2-rc.1` or newer (including `0.2.2-rc.3`). It reads the session projection through the retained registration handle, identifies main conversations with `agent.session.header.origin !== 'subagent'`, and takes the executor from the base mode's composition or, when the base mounts none, the deployment's native executor. Do not reintroduce `ctx.agents.roots()`, per-scope executor selection (`tools.presentAs`), the registry-level `sessionProjections.stateOf(session, key)` read, or a separate `@deepseek-ai/dsh-tool-subagent-control/list-agents` row: DSH `0.2.2` removed the first three and folded the fourth into the control entry.
+DSH 0.3 uses root tool registries. `tools.getAll(scope)` returns direct entries only; a PTC root exposes only `run_code`. Edit its bindings by name and let `restrict` validate them. Do not call `tools.schemas()` or infer program bindings from direct entries. Read the session projection through the retained registration handle and identify main conversations with `agent.session.header.origin !== 'subagent'`.
 
 ## Release Steps
 
@@ -54,4 +54,3 @@ The plugin requires DSH `0.2.2-rc.1` or newer (including `0.2.2-rc.3`). It reads
 5. Commit, tag `v<version>`, and push the tag; [publish.yml](<.github/workflows/publish.yml>) runs the tests and publishes to npm with trusted publishing.
 
 Publishing never uses a stored npm token. The workflow authenticates with the short-lived GitHub OIDC identity token, which npm exchanges for a publish token bound to this repository and the `publish.yml` workflow filename; rename or move the file only after updating the trusted publisher on npmjs.com. Do not add an `NPM_TOKEN` secret or a `.npmrc` with credentials.
-

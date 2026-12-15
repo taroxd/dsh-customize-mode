@@ -11,8 +11,8 @@ const run = id => ({ type: 'command/run', data: { commandId: id, name: PRESET_ID
 const done = (id, revision, cfg, extra = {}) => ({ type: 'command/done', data: { commandId: id, kind: 'success', text: JSON.stringify({ protocol: PROTOCOL, action: 'set', revision, config: cfg, ...extra }) } });
 const code = expected => error => error.code === expected;
 const cancelled = error => error.kind === 'hook';
-const names = agent => agent.ctx.tools.schemas().map(tool => tool.name);
-const guard = (agent, name) => [...agent.registry.guards][0]({ agent, name });
+const names = agent => agent.ctx.tools.getAll(agent).map(tool => tool.name);
+const guard = (agent, name) => [...agent.registry.guards][0]({ agent, name, definition: agent.registry.bindings().find(tool => tool.name === name) });
 const persona = agent => agent.registry.sections.get('deployment:persona-prefix');
 
 async function controllerFixture(options = {}, presets = memoryPresets()) {
@@ -94,7 +94,7 @@ test('policy shadows the base persona, restricts inherited tools, and disposes e
     'the registry fixture rejects duplicate names, like a scoped shadow of an unscoped one would not');
   r.sections.clear();
   const release = installPolicy({}, config({ overridePrompt: true, allowedTools: [], includeRuntimeContext: false }), r.tools, r.prompt);
-  assert.deepEqual(r.tools.schemas(), []);
+  assert.deepEqual(r.tools.getAll(), []);
   assert.equal(r.sections.get('deployment:persona-prefix').text, '');
   assert.equal(r.sections.get('deployment:persona-prefix').complete, true);
   assert.equal(r.sections.get('deployment:persona-prefix').interpolate, true);
@@ -108,7 +108,7 @@ test('policy shadows the base persona, restricts inherited tools, and disposes e
 test('scope-local tools stay visible and unknown names are ignored', () => {
   const r = registry(); r.local.set('output', { name: 'output' });
   const release = installPolicy({}, config({ allowedTools: ['read', 'removed-name'] }), r.tools, r.prompt);
-  assert.deepEqual(r.tools.schemas().map(t => t.name), ['read', 'output']);
+  assert.deepEqual(r.tools.getAll().map(t => t.name), ['read', 'output']);
   release();
 });
 
@@ -265,7 +265,12 @@ test('enabling Custom mode from another mode adopts only that base mode’s defa
   assert.equal(value.revision, 1);
   assert.equal(value.baseLocked, false);
   assert.deepEqual(value.config, config({ baseMode: 'ptc', overridePrompt: true, prompt: 'PTC default', allowedTools: ['read'] }));
-  assert.deepEqual(names(a), ['read']);
+  assert.deepEqual(names(a), ['run_code']);
+  assert.deepEqual(a.registry.bindings().map(tool => tool.name), ['read']);
+  assert.equal(guard(a, 'read'), undefined);
+  assert.ok(guard(a, 'write'));
+  a.registry.local.set('output', { name: 'output' });
+  assert.equal(guard(a, 'output'), undefined);
   assert.deepEqual(f.recompositions, [], 'the conversation already runs on the inherited composition');
   assert.deepEqual(await f.enable(a), value, 'enabling an already-custom conversation is idempotent');
   const standard = f.agent('std', { preset: 'standard', composition: 'standard' });

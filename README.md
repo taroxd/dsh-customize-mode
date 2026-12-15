@@ -4,7 +4,7 @@ A [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) plugin tha
 
 ## Features
 
-- **Any base mode** — Build on Standard, PTC, Minimal, Creator, or a mode you installed. Custom mode keeps the base mode's tools, skills, and plugins.
+- **Any base mode** — Build on Standard, Chat, PTC, Minimal, Creator, or a mode you installed. Custom mode keeps the base mode's tools, skills, and plugins.
 - **Custom system prompt** — Replace the base mode's prompt with your own text, or leave it empty to send no system prompt.
 - **Tool selection** — Keep every tool of the base mode, or turn on only the ones you need.
 - **Extra context** — Turn environment info and the current time on or off.
@@ -13,7 +13,7 @@ A [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) plugin tha
 
 ## Requirements
 
-- DeepSeek Harness `0.2.2-rc.1` or later (Web or Desktop)
+- DeepSeek Harness `>=0.3.0-rc.2 <0.4.0-0` (Web or Desktop). For DSH 0.2.2-rc.1 through 0.2.x, install `dsh-customize-mode@1.5.0`.
 - Node.js 24+ and pnpm 11, for development only
 
 ## Installation
@@ -57,6 +57,8 @@ The prompt can use `{{model}}`, `{{provider}}`, and variables from other plugins
 - **Only the selected tools** — Only the checked tools are on. Tools added later stay off until you check them.
 
 Tools that a conversation adds for itself, such as a subagent's result tool, always stay available.
+
+PTC exposes only `run_code` to the model, so DSH cannot list the tools inside programs here. Enter allowed tool names separated by commas or whitespace, for example `read, glob`. Existing lists are preserved. An unknown name blocks messages until you correct it or select **All tools of the base mode**.
 
 ### Extra context
 

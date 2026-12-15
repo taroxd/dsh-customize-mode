@@ -137,10 +137,16 @@ export async function createHost(ctx, { presets, describeBase = createBaseDescri
     let rpcId = 'invalid-request';
     if (request.method !== 'POST' || new URL(request.url).pathname !== SETTINGS_PATH) return respond(rpcId, failure(new SettingsError('NOT_FOUND')), 404);
     if (closing.signal.aborted) return respond(rpcId, failure(new SettingsError('UNAVAILABLE')), 503);
-    const admission = ctx.connection.admit(request);
+    // The HTTP bridge already holds the login. Its disconnect signal does not
+    // fire on normal completion, so do not retain it as another login lease.
+    const { headers, method, url } = request;
+    const admission = ctx.connection.admit({ headers, method, url });
     if ('rejection' in admission) return respond(rpcId, failure(new SettingsError(admission.rejection === 401 ? 'UNAUTHORIZED' : 'FORBIDDEN')), admission.rejection);
     const peer = admission.peer;
-    const isOwner = () => peer === ctx.connection.browserPeer && peer.principal.kind === 'owner' && !peer.signal.aborted;
+    // Browser logins have page presence. Desktop's provider owns a separate
+    // peer without a Device Hub binding. API owners alone are not UI callers.
+    const isOwner = () => peer.principal.kind === 'owner' && !peer.signal.aborted && peer.interactions === 'answer' &&
+      (peer.ctx.fiber.parent.fiber.name === 'host-authentication-desktop' || ctx.deviceHub.hasPresence(peer));
     if (!isOwner()) return respond(rpcId, failure(new SettingsError('FORBIDDEN')), 403);
     if (request.headers.get('content-type')?.split(';', 1)[0].trim().toLowerCase() !== 'application/json') return respond(rpcId, failure(new SettingsError('UNSUPPORTED_MEDIA_TYPE')), 415);
     const signal = AbortSignal.any([request.signal, peer.signal, closing.signal]);

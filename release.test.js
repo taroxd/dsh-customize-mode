@@ -8,6 +8,7 @@ import { parseDocument } from 'yaml';
 import { buildRuntime, HOST_MODULES } from './build-runtime.mjs';
 import { PRESET_ID } from './state.js';
 import { presetCopy } from './preset.js';
+import { inject } from './index.js';
 
 const root = new URL('./', import.meta.url);
 const manifest = JSON.parse(await readFile(new URL('package.json', root), 'utf8'));
@@ -23,6 +24,10 @@ test('Loader entry owns the preset, which no YAML row may declare', () => {
   assert.equal(host.name, manifest.exports['.']);
   assert.equal(host.name, `./runtime/${manifest.version}/index.js`);
   assert.deepEqual(rows.map(row => row.id), [PRESET_ID], 'the language-dependent preset must not be a YAML row');
+});
+
+test('Connection admission and interactive browser checks declare their Cordis dependencies', () => {
+  for (const service of ['connection', 'connection.authentication', 'deviceHub']) assert.ok(inject.includes(service), service);
 });
 
 test('the package ships only the current runtime version', () => {

@@ -33,10 +33,12 @@ export function createBaseDescriber(ctx) {
       assertNotAborted(signal);
       const assembly = await ctx.systemPrompt.assemble({ scope: lease.key, signal });
       assertNotAborted(signal);
+      const entries = ctx.tools.getAll(lease.key);
       return {
         template: assembly.sections.map(section => section.text).filter(text => text.length > 0).join('\n\n'),
-        // run_code is the PTC transport, not a capability that can be turned off.
-        tools: ctx.tools.schemas(lease.key).filter(tool => tool.name !== 'run_code')
+        // PTC exposes only the transport, not the bindings available to programs.
+        ptc: entries.some(tool => tool.name === 'run_code'),
+        tools: entries.filter(tool => tool.name !== 'run_code')
           .map(({ name, description }) => ({ name, description: description ?? '' })),
       };
     } finally {

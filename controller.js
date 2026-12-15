@@ -178,8 +178,9 @@ export function createController(ctx, { projection, presets }) {
     if (entry.applying || entry.error || !entry.effective) return blockedError(entry).message;
     // run_code carries PTC programs; each tool call inside a program passes this guard on its own.
     if (exec.name === 'run_code' || permits(entry.effective.config, exec.name)) return;
-    // Tools registered in the agent's own scope cannot be hidden, so they stay available.
-    if (agent.ctx.tools.schemas(agent).some(tool => tool.name === exec.name)) return;
+    // Restrictions mask inherited definitions before guards run. A remaining
+    // local definition can be a program binding, invisible to root lookups.
+    if (exec.definition?.name === exec.name) return;
     return `Custom mode does not allow the ${exec.name} tool.`;
   }
 

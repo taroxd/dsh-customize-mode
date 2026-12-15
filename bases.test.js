@@ -22,7 +22,7 @@ function host({ assemble, tools = [] } = {}) {
       },
     },
     systemPrompt: { assemble: assemble ?? (async ({ scope }) => ({ sections: [{ text: `You are in ${scope.preset}.` }, { text: '' }, { text: 'Use {{model}}.' }] })) },
-    tools: { schemas: scope => tools.map(name => ({ name, description: `${name} for ${scope.preset}` })) },
+    tools: { getAll: scope => tools.map(name => ({ name, description: `${name} for ${scope.preset}`, execute() {} })) },
   };
   return { ctx, leases };
 }
@@ -42,13 +42,20 @@ test('base modes are every other preset, without private loading diagnostics', a
 });
 
 test('describing a base reads its raw prompt template and tools through a released lease', async () => {
-  const f = host({ tools: ['read', 'run_code', 'bash'] });
+  const f = host({ tools: ['read', 'bash'] });
   const result = await createBaseDescriber(f.ctx)('review', { signal: signal() });
   assert.deepEqual(result, {
     template: 'You are in review.\n\nUse {{model}}.',
-    tools: [{ name: 'read', description: 'read for review' }, { name: 'bash', description: 'bash for review' }],
+    ptc: false, tools: [{ name: 'read', description: 'read for review' }, { name: 'bash', description: 'bash for review' }],
   });
   assert.deepEqual(f.leases, { acquired: 1, released: 1 });
+});
+
+test('a program root exposes a name editor, not a selectable transport', async () => {
+  const f = host({ tools: ['run_code'] });
+  const catalog = await createBaseDescriber(f.ctx)('review', { signal: signal() });
+  assert.equal(catalog.ptc, true);
+  assert.deepEqual(catalog.tools, []);
 });
 
 test('a failed assembly still releases the lease', async () => {

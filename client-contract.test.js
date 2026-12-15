@@ -389,6 +389,43 @@ test('input changes save the empty prompt, all-off tools, and independent contex
   app.dispose();
 });
 
+for (const locale of ['en', 'zh']) {
+  test(`PTC edits saved bindings by name without offering the transport in ${locale}`, async () => {
+    const {rpc, state} = host();
+    state.settings = settings({config:{...CONFIG, baseMode:'ptc', allowedTools:['read']},
+      bases:[{id:'ptc', available:true}], catalog:{template:'', ptc:true, tools:[]}});
+    const app = setup({rpc, locale}); await open(app);
+    const editor = () => find(app, node => node.props['aria-label'] === app.t('ptcNames'));
+    assert.equal(editor().props.value, 'read');
+    change(app, editor(), 'read, ');
+    assert.equal(editor().props.value, 'read, ');
+    change(app, editor(), 'read, glob，read\nrun_code');
+    click(app, button(app, app.t('save'))); await settle(app);
+    assert.deepEqual(plain(app.calls.at(-1)[2].request.config.allowedTools), ['read', 'glob']);
+    app.dispose();
+  });
+}
+
+test('an HTTP refusal from Connection is not reported as a network outage', async () => {
+  const app = setup({rpc: async () => { throw new Error('transport failure for /api/customize-mode-settings: HTTP 403'); }});
+  await open(app);
+  assert.ok(text(app.renderer.tree).includes(app.t('error_FORBIDDEN')));
+  app.dispose();
+});
+
+test('a policy warning keeps the editor open for a correction at the saved revision', async () => {
+  const backend = host({set: request => ok(settings({revision:request.expectedRevision + 1, config:request.config,
+    warnings:request.expectedRevision === 0 ? [{code:'POLICY_UNAVAILABLE'}] : []}))});
+  const app = setup({rpc:backend.rpc}); await open(app);
+  click(app, button(app, 'Apply')); await settle(app);
+  assert.ok(text(app.renderer.tree).includes(app.t('warning_POLICY_UNAVAILABLE')));
+  assert.equal(mainDialog(app).host.open, true);
+  click(app, button(app, 'Apply')); await settle(app);
+  assert.equal(app.calls.at(-1)[2].request.expectedRevision, 1);
+  assert.equal(mainDialog(app).host.open, false);
+  app.dispose();
+});
+
 test('tool selection keeps names from other base modes and search filters the list', async () => {
   const {rpc, state} = host();
   state.settings = settings({config:{...CONFIG, allowedTools:['read', 'bash']}});

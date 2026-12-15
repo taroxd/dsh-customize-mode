@@ -3,7 +3,7 @@ import { openPresets } from './presets.js';
 import { openPreset } from './preset.js';
 
 export const name = 'customize-mode';
-export const inject = ['agents', 'agentPresets', 'connection', 'sessionProjections', 'tools', 'systemPrompt', 'storageDomain', 'profileContext'];
+export const inject = ['agents', 'agentPresets', 'connection', 'connection.authentication', 'deviceHub', 'sessionProjections', 'tools', 'systemPrompt', 'storageDomain', 'profileContext'];
 
 export async function apply(ctx) {
   await ctx.effect(async () => {

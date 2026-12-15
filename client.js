@@ -15,8 +15,8 @@ window.__ModuleLoader__.load({
     };
     // DSH names its shipped modes in its own dictionary; their roster rows carry no name.
     const BUILT_IN_NAMES = {
-      en: { standard: 'Standard mode', ptc: 'PTC mode', minimal: 'Minimal mode', cordis: 'Creator mode' },
-      zh: { standard: '标准模式', ptc: 'PTC 模式', minimal: '极简模式', cordis: '创造模式' },
+      en: { standard: 'Standard mode', chat: 'Chat mode', ptc: 'PTC mode', minimal: 'Minimal mode', cordis: 'Creator mode' },
+      zh: { standard: '标准模式', chat: '聊天模式', ptc: 'PTC 模式', minimal: '极简模式', cordis: '创造模式' },
     };
 
     const dictionaries = {
@@ -42,6 +42,8 @@ window.__ModuleLoader__.load({
         toolsTitle: 'Tools', allTools: 'All tools of the base mode', selectedTools: 'Only the selected tools',
         allToolsHelp: 'Tools added to the base mode later are turned on automatically.',
         selectedToolsHelp: 'Tools added later stay off until you select them.',
+        ptcNames: 'Allowed PTC tool names',
+        ptcHelp: 'DSH does not list tools inside programs. Enter names such as read or glob, separated by spaces or commas. Leave blank to allow no inherited tools. Unknown names block messages until corrected.',
         selectAll: 'Select all', selectNone: 'Clear all', selectedCount: '{count} of {total} selected',
         search: 'Search tools', noMatch: 'No tools match your search.', noTools: 'This mode has no tools to choose from.',
         unknownTools: 'Selected tools that this mode does not have: {names}. They are kept in case you switch back.',
@@ -120,6 +122,8 @@ window.__ModuleLoader__.load({
         allToolsHelp: '基础模式之后新增的工具会自动启用。',
         selectedToolsHelp: '之后新增的工具默认关闭，勾选后才会启用。',
         selectAll: '全选', selectNone: '全部取消', selectedCount: '已选 {count} / {total}',
+        ptcNames: '允许使用的 PTC 工具名',
+        ptcHelp: 'DSH 不提供程序内部的工具列表。请输入工具名（如 read、glob），用空格或逗号分隔。留空则禁用所有继承的工具。若工具名不存在，需更正后才能发送消息。',
         search: '搜索工具', noMatch: '没有匹配的工具。', noTools: '此模式没有可选择的工具。',
         unknownTools: '以下已勾选的工具在此模式中不存在：{names}。切换回原模式时仍会保留。',
         save: '应用', saving: '应用中…', reload: '重新加载',
@@ -237,6 +241,9 @@ window.__ModuleLoader__.load({
     function errorCode(error) {
       if (error?.name === 'AbortError') return 'ABORTED';
       if (typeof error?.code === 'string' && Object.hasOwn(dictionaries.en, 'error_' + error.code)) return error.code;
+      // Connection throws on non-2xx responses before decoding the RPC envelope.
+      const status = /^transport failure for \/api\/customize-mode-settings: HTTP (\d{3})$/.exec(error?.message)?.[1];
+      if (status) return ({401:'UNAUTHORIZED', 403:'FORBIDDEN', 404:'NOT_FOUND', 413:'REQUEST_TOO_LARGE', 503:'UNAVAILABLE'})[status] ?? 'SETTINGS_FAILED';
       return 'NETWORK';
     }
 
@@ -259,7 +266,8 @@ window.__ModuleLoader__.load({
     function readCatalog(data) {
       if (!isString(data?.template) || !Array.isArray(data.tools) ||
           !data.tools.every(tool => isString(tool?.name) && isString(tool.description))) throw SettingsError('PROTOCOL');
-      return { template: data.template, tools: data.tools.map(({ name, description }) => ({ name, description })) };
+      if (data.ptc !== undefined && typeof data.ptc !== 'boolean') throw SettingsError('PROTOCOL');
+      return { template: data.template, ptc: data.ptc, tools: data.tools.map(({ name, description }) => ({ name, description })) };
     }
 
     function readSnapshot(data) {
@@ -494,9 +502,12 @@ window.__ModuleLoader__.load({
         setOperation('saving');
         setFailure(null);
         void requests.run(signal => requestSettings(ctx, sessionId, {action:'set', expectedRevision:settings.revision, config:draft}, signal), {
-          onSuccess: () => {
+          onSuccess: next => {
             if (!isOpen.current) return;
-            close();
+            // A committed edit may still fail DSH's binding validation. Keep
+            // the warning visible and retry against the committed revision.
+            if (next.warnings.length) setSettings(previous => ({...previous, ...next}));
+            else close();
             Promise.resolve().then(() => ctx.sessions.refreshProjections(sessionId)).catch(() => {});
           },
           onError: code => { if (isOpen.current) setFailure(code); },
@@ -618,6 +629,22 @@ window.__ModuleLoader__.load({
         h('p', {className:'dshcm-help'}, t('contextHelp')));
     }
 
+    function ProgramTools({model, t}) {
+      // Keep separators while typing, but replace the text when a preset supplies a new array.
+      const [edit, setEdit] = React.useState(null);
+      const names = model.draft.allowedTools;
+      return h('label', null, t('ptcNames'),
+        h('textarea', {className:'dshcm-input', rows:3, 'aria-label':t('ptcNames'),
+          value:edit?.names === names ? edit.text : names.join(', '),
+          onChange:event => {
+            const text = event.target.value;
+            const names = [...new Set(text.split(/[\s,，]+/u).filter(name => name && name !== 'run_code'))];
+            setEdit({text, names});
+            model.change('allowedTools', names);
+          }}),
+        h('span', {className:'dshcm-help'}, t('ptcHelp')));
+    }
+
     function ToolsSection({model, t, id}) {
       const [query, setQuery] = React.useState('');
       const {draft, catalog} = model;
@@ -641,6 +668,7 @@ window.__ModuleLoader__.load({
         h('label', {className:'dshcm-row'}, h('input', {type:'radio', name:id, checked:draft.allowedTools !== null,
           onChange:() => model.change('allowedTools', tools.map(tool => tool.name))}), t('selectedTools')),
         h('p', {className:'dshcm-help'}, t(draft.allowedTools === null ? 'allToolsHelp' : 'selectedToolsHelp')),
+        catalog?.ptc ? draft.allowedTools !== null && h(ProgramTools, {model, t}) : h(React.Fragment, null,
         draft.allowedTools !== null && h(React.Fragment, null,
           h('div', {className:'dshcm-actions'},
             h(Button, {onClick:() => setTools(tools.map(tool => tool.name))}, t('selectAll')),
@@ -655,7 +683,7 @@ window.__ModuleLoader__.load({
               h('input', {type:'checkbox', checked:chosen.has(tool.name), disabled:draft.allowedTools === null,
                 onChange:event => toggle(tool.name, event.target.checked)}),
               h('span', null, h('code', null, tool.name), h('small', null, tool.description)))) :
-          h('p', {className:'dshcm-help', style:{padding:'0 12px'}}, t('noMatch'))));
+          h('p', {className:'dshcm-help', style:{padding:'0 12px'}}, t('noMatch')))));
     }
 
     /** Save, list, load, delete, and choose the default preset for the current base mode. */

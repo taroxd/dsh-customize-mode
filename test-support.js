@@ -3,7 +3,7 @@ import { initialState, fold, PRESET_ID } from './state.js';
 /** Tool catalogs of the presets the fake roster offers; each base mode exposes different inherited tools. */
 export const BASE_TOOLS = Object.freeze({
   standard: ['read', 'write', 'subagent'],
-  ptc: ['read', 'write', 'subagent', 'run_code'],
+  ptc: ['read', 'write', 'subagent'],
   minimal: ['bash'],
 });
 
@@ -13,14 +13,16 @@ export function registry(base = 'standard') {
   const local = new Map(), restrictions = new Set(), guards = new Set(), sections = new Map();
   const contexts = new Map(), suppressors = new Set();
   const setBase = id => {
+    base = id;
     inherited.clear();
     for (const name of BASE_TOOLS[id] ?? []) inherited.set(name, { name, description: `${name} tool` });
   };
   setBase(base);
-  const tools = {
-    schemas: () => [...inherited.values()]
+  const bindings = () => [...inherited.values()]
       .filter(tool => [...restrictions].every(rule => rule.allow.includes(tool.name)))
-      .concat([...local.values()]),
+      .concat([...local.values()]);
+  const tools = {
+    getAll: () => base === 'ptc' ? [{ name: 'run_code' }] : bindings(),
     restrict(rule) {
       if (rule.allow.some(name => !inherited.has(name) || name === 'run_code')) throw new Error('unknown inherited tool');
       restrictions.add(rule); return () => restrictions.delete(rule);
@@ -37,7 +39,7 @@ export function registry(base = 'standard') {
     getSectionOrder: () => 0,
     suppressRuntimeContext() { const token = {}; suppressors.add(token); return () => suppressors.delete(token); },
   };
-  return { inherited, local, restrictions, guards, sections, contexts, suppressors, tools, prompt, setBase };
+  return { inherited, local, bindings, restrictions, guards, sections, contexts, suppressors, tools, prompt, setBase };
 }
 
 /** Roster rows the fake `agentPresets.list()` returns. */
@@ -162,7 +164,7 @@ export function fixture({ roster = ROSTER } = {}) {
     };
     a.step = async (messages = [], subject = a) => {
       a.abort.signal.throwIfAborted();
-      a.assemblies.push({ sections: [...a.registry.sections.values()], tools: a.registry.tools.schemas(), runtimeSuppressed: a.registry.suppressors.size > 0 });
+      a.assemblies.push({ sections: [...a.registry.sections.values()], tools: a.registry.tools.getAll(a), runtimeSuppressed: a.registry.suppressors.size > 0 });
       let next = async () => ({ kind: 'enter', messages, startsRequestSeries: true });
       for (const fn of handlersOf(handlers, 'agent/pre-step').reverse()) { const previous = next; next = () => fn({ agent: subject }, previous); }
       return next();

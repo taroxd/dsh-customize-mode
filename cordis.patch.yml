@@ -1,4 +1,4 @@
 - insert:
     - id: customize-mode
-      name: './runtime/1.5.0/index.js'
+      name: './runtime/2.0.2/index.js'
       config: {}

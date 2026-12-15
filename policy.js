@@ -15,7 +15,7 @@ export function filterTimeContext(decision, config) {
  */
 function scopeLocalTools(agent, tools) {
   const probe = tools.restrict({ allow: [] });
-  try { return new Set(tools.schemas(agent).map(tool => tool.name)); }
+  try { return new Set(tools.getAll(agent).map(tool => tool.name)); }
   finally { probe(); }
 }
 
@@ -41,9 +41,16 @@ export function installPolicy(agent, config, tools, prompt) {
       }));
     }
     if (isRestricted(config)) {
-      const local = scopeLocalTools(agent, tools);
-      const allowed = new Set(config.allowedTools);
-      const allow = tools.schemas(agent).map(tool => tool.name).filter(name => allowed.has(name) && !local.has(name) && name !== 'run_code');
+      const entries = tools.getAll(agent);
+      const ptc = entries.some(tool => tool.name === 'run_code');
+      // PTC bindings are not root entries. Let DSH validate their names against
+      // the inherited registrations instead of intersecting them with run_code.
+      let allow = config.allowedTools.filter(name => name !== 'run_code');
+      if (!ptc) {
+        const local = scopeLocalTools(agent, tools);
+        const visible = new Set(entries.map(tool => tool.name));
+        allow = allow.filter(name => visible.has(name) && !local.has(name));
+      }
       disposers.push(tools.restrict({ allow }));
     }
     return dispose;

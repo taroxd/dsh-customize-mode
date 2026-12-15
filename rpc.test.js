@@ -16,12 +16,16 @@ function presetStore(beforeSet) {
 
 async function fixture(options = {}) {
   const f = hostFixture();
-  const browserPeer = { principal: { kind: 'owner' }, signal: new AbortController().signal };
+  const peerContext = name => ({ fiber: { parent: { fiber: { name } } } });
+  const browserPeer = { ctx: peerContext('host-authentication-token'), principal: { kind: 'owner' }, interactions: 'answer', signal: new AbortController().signal };
+  const desktopPeer = { ...browserPeer, ctx: peerContext('host-authentication-desktop') };
+  const present = new Set([browserPeer]);
+  f.ctx.deviceHub = { hasPresence: peer => present.has(peer) };
   const routes = new Map(), admissions = new WeakMap();
   let handler, detached = false, cleanupGate, sequence = 0;
   f.ctx.connection = {
-    browserPeer,
-    admit: request => admissions.get(request) ?? { rejection: 401 },
+    browserPeer: { ...browserPeer },
+    admit: request => admissions.get(request.headers) ?? { rejection: 401 },
     fetch: { register(route) {
       assert.equal(route.path, SETTINGS_PATH); assert.deepEqual(route.methods, ['POST']); assert.equal(route.requestBody, 'streaming');
       routes.set(route.path, route); handler = route.fetch;
@@ -43,14 +47,14 @@ async function fixture(options = {}) {
       headers: { 'content-type': 'application/json', ...extra.headers },
       ...(method === 'POST' ? { body: extra.body ?? JSON.stringify(message) } : {}),
       ...(extra.body instanceof ReadableStream ? { duplex: 'half' } : {}), signal: extra.signal });
-    admissions.set(request, extra.admission ?? { peer: extra.peer ?? browserPeer });
+    admissions.set(request.headers, extra.admission ?? { peer: extra.peer ?? browserPeer });
     return handler(request);
   };
   const call = async (request = { action: 'get' }, extra = {}) => {
     const response = await fetchRaw({ ...extra, payload: Object.hasOwn(extra, 'payload') ? extra.payload : { sessionId: extra.sessionId ?? 'root', request } });
     return (await response.json()).result;
   };
-  return { ...f, first, child, ordinary, presets, browserPeer, call, fetchRaw, dispose, routes,
+  return { ...f, first, child, ordinary, presets, browserPeer, desktopPeer, present, call, fetchRaw, dispose, routes,
     detached: () => detached, setCleanupGate(value) { cleanupGate = value; } };
 }
 
@@ -190,7 +194,24 @@ test('enable switches a conversation into Custom mode, inherits its previous mod
   await f.dispose();
 });
 
-test('every action needs the exact owner browser, a main Custom mode conversation, and a human caller', async () => {
+test('browser login peers are distinct from the in-process peer and must stay interactive', async () => {
+  const f = await fixture();
+  assert.notEqual(f.browserPeer, f.ctx.connection.browserPeer);
+  assert.equal((await f.call()).ok, true);
+  assert.equal((await f.call(undefined, { peer: f.ctx.connection.browserPeer })).error.code, 'FORBIDDEN');
+  assert.equal((await f.call(undefined, { peer: f.desktopPeer })).ok, true);
+  assert.equal((await f.call({ action: 'enable' }, { peer: f.desktopPeer, sessionId: 'ordinary' })).ok, true);
+  for (const peer of [{ ...f.browserPeer, interactions: 'none' }, { ...f.browserPeer, principal: { kind: 'guest' } },
+    { ...f.browserPeer, signal: AbortSignal.abort() }]) {
+    f.present.add(peer);
+    assert.equal((await f.call(undefined, { peer })).error.code, 'FORBIDDEN');
+  }
+  f.present.delete(f.browserPeer);
+  assert.equal((await f.call()).error.code, 'FORBIDDEN');
+  await f.dispose();
+});
+
+test('every action needs an owner browser, a main Custom mode conversation, and a human caller', async () => {
   const f = await fixture();
   const actions = [{ action: 'get' }, { action: 'list-presets', baseMode: 'standard' }, savePreset('X'), { action: 'set', expectedRevision: 0, config: config() }];
   for (const request of actions) {
